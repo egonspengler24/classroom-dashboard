@@ -350,9 +350,27 @@
     }
   }
 
+  // Current contents of a text file in the repo, or null if it doesn't exist
+  // yet. With a token this asks the GitHub API (always up to date, which
+  // matters so a second save within a minute of the first never starts from
+  // a stale copy); without one it falls back to the published site.
+  async function readRepoText(path) {
+    const token = localStorage.getItem(TOKEN_KEY);
+    const res = token
+      ? await fetch(`https://api.github.com/repos/${githubRepo()}/contents/${path}`, {
+          headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.raw+json" },
+        })
+      : await fetch(`${path}?_=${Date.now()}`, { cache: "no-store" });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.text();
+  }
+
   function createWidgetFormContext() {
     return {
       commitFile: commitFileToRepo,
+      commitText: (path, text, message) => commitFileToRepo(path, utf8ToBase64(text), message),
+      readText: readRepoText,
       getLastCommitDate: getFileLastCommitDate,
       imageUrl: (path) => `${path}?_=${Date.now()}`,
     };

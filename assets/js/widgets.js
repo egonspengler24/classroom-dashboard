@@ -21,13 +21,14 @@
  *     Such widgets should still provide renderDisplay() for the admin
  *     page's (non-interactive) live preview.
  *   - initAdminForm(container, ctx): for a widget whose configuration is
- *     files rather than form fields (e.g. Start of the Day's images),
+ *     files rather than form fields (e.g. Start of the Day's content),
  *     builds interactivity into the already-inserted renderAdminForm()
  *     markup. Called once per widget instance after admin.js renders the
- *     widget list. `ctx` provides `commitFile(path, base64Content, message)`
- *     and `getLastCommitDate(path)` (both backed by the GitHub API using
- *     the admin's saved token) and `imageUrl(path)` (a cache-busted URL for
- *     previewing a file already published to the repo). Such a widget's
+ *     widget list. `ctx` provides `commitFile(path, base64Content, message)`,
+ *     `commitText(path, text, message)`, `readText(path)` (null if the file
+ *     doesn't exist yet) and `getLastCommitDate(path)`, all backed by the
+ *     GitHub API using the admin's saved token, plus `imageUrl(path)` (a
+ *     cache-busted URL for previewing a file already published to the repo). Such a widget's
  *     readAdminForm() typically just returns {}, since nothing it manages
  *     is stored in config.json.
  * Nothing else in the app needs to change.
@@ -574,22 +575,190 @@ WidgetTypes.countdown = {
   },
 };
 
-// ---- Start of the Day widget helpers ----
+// ---- Start of the Day (SODA) widget ----
+//
+// Always shows the same three activities: Maths, English (words) and a
+// Picture challenge. Unlike most widgets its content lives in files under
+// data/sotd/ rather than in config.json, and each activity is edited from its
+// own section of the admin form, which saves straight to GitHub:
+//   maths.md      "# Maths", then a dd.mm.yy line for each day with that day's
+//                 questions underneath. Markdown, but it pastes cleanly from Word.
+//   words.json    { "monday": "word, word, word", ... "thursday": "..." }
+//   picture.json  { topic, style, file, updatedAt } plus the image file it names
 
 const SOTD_DIR = "data/sotd";
-const SOTD_IMAGE_STALE_MS = 5 * 60 * 1000; // don't re-fetch the board's image more than this often
+const SOTD_MATHS_PATH = `${SOTD_DIR}/maths.md`;
+const SOTD_WORDS_PATH = `${SOTD_DIR}/words.json`;
+const SOTD_PICTURE_PATH = `${SOTD_DIR}/picture.json`;
+const SOTD_WORD_DAYS = ["monday", "tuesday", "wednesday", "thursday"]; // no Friday words
+const SOTD_WORDS_SHOWN = 3;
+const SOTD_STALE_MS = 2 * 60 * 1000; // re-check the data files at most this often
+const SOTD_CACHE = {}; // path -> { data?, missing?, error?, fetchedAt, inFlight }
 
-function sotdImagePath(dayKey) {
-  return `${SOTD_DIR}/${dayKey}.png`;
+// Chunky filled icons for the three activity headers, plus two small ones
+// for the English instructions.
+const SotdIcons = {
+  maths: `<svg viewBox="0 0 48 48" fill="none" stroke="#fff" stroke-width="3.6" stroke-linecap="round" aria-hidden="true"><path d="M14 7.5v13M7.5 14h13"/><path d="M28 14h13"/><path d="M8.5 29.5l11 11M19.5 29.5l-11 11"/><path d="M28 35h13"/><circle cx="34.5" cy="29" r="2" fill="#fff" stroke="none"/><circle cx="34.5" cy="41" r="2" fill="#fff" stroke="none"/></svg>`,
+  english: `<svg viewBox="0 0 48 48" aria-hidden="true"><text x="24" y="31" text-anchor="middle" font-family="Trebuchet MS, Arial Rounded MT Bold, Arial, sans-serif" font-weight="800" font-size="21" fill="#fff">Abc</text><path d="M9 38h30" stroke="#fff" stroke-width="3" stroke-linecap="round"/></svg>`,
+  picture: `<svg viewBox="0 0 48 48" fill="none" aria-hidden="true"><rect x="6.5" y="9.5" width="35" height="29" rx="5" stroke="#fff" stroke-width="3.2"/><circle cx="31" cy="19" r="3.6" fill="#fff"/><path d="M10 36l9-11 6 7 4-4 9 8z" fill="#fff"/></svg>`,
+  pencil: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21l1.6-5.6L16.6 3.4l4 4L8.6 19.4z" fill="#f6b73c" stroke="#14213d" stroke-width="1.6" stroke-linejoin="round"/><path d="M14.6 5.4l4 4" stroke="#14213d" stroke-width="1.6"/><path d="M3 21l1.6-5.6 4 4z" fill="#ffe4c4" stroke="#14213d" stroke-width="1.6" stroke-linejoin="round"/></svg>`,
+  speech: `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4.5h16a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2h-8l-5 4v-4H4a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2z" fill="#fff" stroke="#14213d" stroke-width="1.6" stroke-linejoin="round"/><circle cx="8" cy="10.7" r="1.2" fill="#14213d"/><circle cx="12" cy="10.7" r="1.2" fill="#14213d"/><circle cx="16" cy="10.7" r="1.2" fill="#14213d"/></svg>`,
+};
+
+// Loads one of the data files with a short-lived cache, in the same style as
+// the weather / word-of-the-week widgets: the first render shows "loading",
+// and the board's periodic re-render picks the data up once it has arrived.
+// A 404 isn't an error -- it just means that file hasn't been created yet.
+function sotdLoad(path, kind) {
+  const entry = SOTD_CACHE[path];
+  const now = Date.now();
+  if (entry && (entry.inFlight || now - entry.fetchedAt < SOTD_STALE_MS)) return entry;
+  const pending = { ...(entry || {}), inFlight: true, fetchedAt: entry ? entry.fetchedAt : 0 };
+  SOTD_CACHE[path] = pending;
+  fetch(`${path}?_=${now}`, { cache: "no-store" })
+    .then(async (res) => {
+      if (res.status === 404) return { missing: true };
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return { data: kind === "json" ? await res.json() : await res.text() };
+    })
+    .then((result) => {
+      SOTD_CACHE[path] = { ...result, fetchedAt: Date.now(), inFlight: false };
+    })
+    .catch((err) => {
+      // Keep showing any data we already had; just note the failure.
+      SOTD_CACHE[path] = { ...(SOTD_CACHE[path] || {}), error: String(err), fetchedAt: Date.now(), inFlight: false };
+    });
+  return pending;
 }
 
-function readFileAsBase64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
-    reader.onerror = () => reject(reader.error || new Error("Couldn't read the file"));
-    reader.readAsDataURL(file);
-  });
+function sotdPad2(n) {
+  return String(n).padStart(2, "0");
+}
+
+function sotdFormatDate(date) {
+  return `${sotdPad2(date.getDate())}.${sotdPad2(date.getMonth() + 1)}.${sotdPad2(date.getFullYear() % 100)}`;
+}
+
+function sotdTodayKey(date) {
+  return date.getFullYear() * 10000 + (date.getMonth() + 1) * 100 + date.getDate();
+}
+
+// A day's heading in the maths file: just a dd.mm.yy date on its own line.
+// Tolerant of how it arrives -- plain text pasted from Word, **bold**, a
+// "## " heading, a leading weekday ("Monday 30.11.26"), - or / separators,
+// a 4-digit year, or a trailing colon.
+const SOTD_DATE_LINE = /^\s*(?:#{1,6}\s*)?(?:[*_]{1,3}\s*)?(?:(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+)?(\d{1,2})[./-](\d{1,2})[./-](\d{4}|\d{2})\s*(?:[*_]{1,3})?\s*:?\s*$/i;
+// Bullets / numbers a pasted Word list leaves at the start of each question.
+const SOTD_LIST_MARKER = /^\s*(?:\d+[.)]|[-*•·▪])\s+/;
+
+function sotdDateKey(d, m, y) {
+  if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+  return (y < 100 ? 2000 + y : y) * 10000 + m * 100 + d;
+}
+
+// Reads the maths file into { days: Map(dateKey -> { label, questions[] }),
+// hasHeading }. Everything between one date line and the next is that day's
+// questions, one per non-blank line.
+function sotdParseMaths(text) {
+  const lines = String(text ?? "").replace(/ /g, " ").replace(/\r\n?/g, "\n").split("\n");
+  const isMathsHeading = (l) => /^\s*(?:#\s+)?(?:[*_]{1,3}\s*)?maths\s*(?:[*_]{1,3})?\s*$/i.test(l);
+  const isTopHeading = (l) => /^\s*#\s+\S/.test(l);
+
+  let start = lines.findIndex(isMathsHeading);
+  const hasHeading = start !== -1;
+  start = hasHeading ? start + 1 : 0;
+  let end = lines.length;
+  if (hasHeading) {
+    for (let i = start; i < lines.length; i++) {
+      if (isTopHeading(lines[i])) { end = i; break; } // a different "# Heading" ends the maths section
+    }
+  }
+
+  const days = new Map();
+  let current = null;
+  for (let i = start; i < end; i++) {
+    const m = lines[i].match(SOTD_DATE_LINE);
+    const key = m ? sotdDateKey(+m[1], +m[2], +m[3]) : null;
+    if (key) {
+      current = { label: `${sotdPad2(+m[1])}.${sotdPad2(+m[2])}.${sotdPad2(+m[3] % 100)}`, questions: [] };
+      days.set(key, current);
+    } else if (current) {
+      const q = lines[i].replace(/^\s*#{1,6}\s*/, "").replace(SOTD_LIST_MARKER, "").replace(/\s+/g, " ").trim();
+      if (q) current.questions.push(q);
+    }
+  }
+  return { days, hasHeading };
+}
+
+// Escapes a question, supports **bold**, and turns a run of underscores (a
+// blank in a number sequence, e.g. "10, 20, __, 40") into a drawn-in gap.
+function sotdQuestionHtml(text) {
+  return escapeHtml(text)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/_{2,}/g, '<span class="sotd-blank"></span>');
+}
+
+function sotdParseWords(str) {
+  return String(str ?? "").split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+}
+
+function sotdPanel(kind, subject, icon, bodyHtml) {
+  return `<section class="sotd-panel sotd-${kind}">
+    <header class="sotd-panel-head"><span class="sotd-badge">${icon}</span><span class="sotd-subject">${subject}</span></header>
+    <div class="sotd-panel-body">${bodyHtml}</div>
+  </section>`;
+}
+
+// What to show in a panel whose data file hasn't arrived (or doesn't exist).
+function sotdPlaceholder(entry, missingText, errorText) {
+  if (entry.data !== undefined) return null;
+  if (entry.missing) return `<p class="sotd-note">${missingText}</p>`;
+  if (entry.error) return `<p class="sotd-note sotd-note-error">${errorText}</p>`;
+  return `<p class="sotd-note">Loading&hellip;</p>`;
+}
+
+function sotdMathsBody(entry, now) {
+  const placeholder = sotdPlaceholder(entry, "No Maths challenges have been added yet.", "Couldn't load the Maths challenge.");
+  if (placeholder) return placeholder;
+  const day = sotdParseMaths(entry.data).days.get(sotdTodayKey(now));
+  if (!day || !day.questions.length) {
+    return `<p class="sotd-note">There's no Maths challenge for today (${sotdFormatDate(now)}) yet.</p>`;
+  }
+  const items = day.questions.map((q) => `<li><span class="sotd-q">${sotdQuestionHtml(q)}</span></li>`).join("");
+  return `<ol class="sotd-questions">${items}</ol>`;
+}
+
+function sotdEnglishBody(entry, dayKey) {
+  if (!SOTD_WORD_DAYS.includes(dayKey)) {
+    return `<p class="sotd-note">No new words today.</p>`;
+  }
+  const placeholder = sotdPlaceholder(entry, "No words have been added yet.", "Couldn't load today's words.");
+  if (placeholder) return placeholder;
+  const words = sotdParseWords(entry.data?.[dayKey]).slice(0, SOTD_WORDS_SHOWN);
+  if (!words.length) return `<p class="sotd-note">No words have been set for today yet.</p>`;
+  const chips = words.map((w) => `<li>${escapeHtml(w)}</li>`).join("");
+  return `<ul class="sotd-words">${chips}</ul>
+    <ul class="sotd-instructions">
+      <li><span class="sotd-ico">${SotdIcons.pencil}</span>Write each word 3 times.</li>
+      <li><span class="sotd-ico">${SotdIcons.speech}</span>Can you put these words in a sentence?</li>
+    </ul>`;
+}
+
+function sotdPictureBody(entry) {
+  const placeholder = sotdPlaceholder(entry, "No Picture Challenge has been set yet.", "Couldn't load the Picture Challenge.");
+  if (placeholder) return placeholder;
+  const meta = entry.data || {};
+  const file = String(meta.file || "").replace(/[^\w.\-]/g, "");
+  if (!file) return `<p class="sotd-note">No Picture Challenge has been set yet.</p>`;
+  const topic = String(meta.topic || "").trim();
+  const shown = topic ? topic.charAt(0).toUpperCase() + topic.slice(1) : "";
+  return `<div class="sotd-picture"><img src="${SOTD_DIR}/${file}?v=${encodeURIComponent(meta.updatedAt || "")}" alt="${escapeHtml(shown)}" onerror="handleSotdPictureError(this)"></div>
+    ${shown ? `<p class="sotd-draw">Draw: <strong>${escapeHtml(shown)}</strong></p>` : ""}`;
+}
+
+function handleSotdPictureError(imgEl) {
+  const box = imgEl.closest(".sotd-picture");
+  if (box) box.innerHTML = `<p class="sotd-note sotd-note-error">The picture couldn't be loaded.</p>`;
 }
 
 function sotdRelativeTime(iso) {
@@ -606,9 +775,68 @@ function sotdRelativeTime(iso) {
   return { text: `Updated ${days} days ago`, cls: "stale" };
 }
 
-function handleSotdImageError(imgEl, dayLabel) {
-  const wrap = imgEl.closest(".sotd-widget");
-  if (wrap) wrap.innerHTML = `<p class="sotd-empty">No activity image uploaded for ${dayLabel} yet.</p>`;
+function sotdSavedText(iso) {
+  if (!iso) return { text: "Not saved yet", cls: "stale" };
+  const rel = sotdRelativeTime(iso);
+  return { text: rel.text.replace(/^Updated/, "Last saved"), cls: rel.cls };
+}
+
+function readFileAsBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(",", 2)[1] || "");
+    reader.onerror = () => reject(reader.error || new Error("Couldn't read the file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+// Picture Challenge generation. Runs in the admin's browser using the free
+// Pollinations.ai service (no account or key; only the prompt text below is
+// sent). It allows one picture per 45 seconds per IP and answers 402 with a
+// "Retry after Ns" hint when that's exceeded, so we wait and try again.
+function sotdPicturePrompt(topic, style) {
+  const look = style === "lines"
+    ? "simple black and white line drawing, thick clean outlines, no shading, colouring-book style"
+    : "simple bold colourful cartoon illustration, flat colours, thick outlines";
+  return `${look} showing ${topic} with a few of the things you would expect to see, plain white background, no text, no words, no letters, friendly and suitable for primary school children to copy`;
+}
+
+async function sotdGenerateImage(topic, style, onStatus) {
+  const prompt = sotdPicturePrompt(topic, style);
+  const seed = Math.floor(Math.random() * 1000000);
+  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=768&height=768&seed=${seed}&nologo=true`;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 90000);
+    let res;
+    let blob;
+    try {
+      res = await fetch(url, { signal: ctrl.signal });
+      blob = await res.blob();
+    } catch (err) {
+      throw new Error(err.name === "AbortError"
+        ? "the picture service took too long. Please try again."
+        : "couldn't reach the picture service. Check the internet connection and try again.");
+    } finally {
+      clearTimeout(timer);
+    }
+    if (blob.type.startsWith("image/")) return blob;
+    if (res.status === 402 || res.status === 429 || res.status === 503) {
+      // 402/429: over the free limit. 503: the service is briefly overloaded.
+      // Either way, wait as long as it asks (or a few seconds) and try again.
+      const hint = (await blob.text()).match(/retry after (\d+)s/i);
+      const reason = res.status === 503
+        ? "The picture service is busy"
+        : "The free picture service makes one picture every 45 seconds";
+      for (let s = (hint ? +hint[1] : 6) + 1; s > 0; s--) {
+        onStatus(`${reason}. Trying again in ${s}s…`);
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      continue;
+    }
+    throw new Error(`the picture service replied with an error (${res.status}). Please try again.`);
+  }
+  throw new Error("the picture service is busy. Please try again in a minute.");
 }
 
 WidgetTypes["start-of-day"] = {
@@ -619,129 +847,274 @@ WidgetTypes["start-of-day"] = {
     return {};
   },
 
-  // Real board rendering: today's image, cache-busted in 5-minute buckets so
-  // repeated re-renders don't force a re-download but a fresh upload still
-  // shows up within a few minutes.
   renderDisplay() {
-    const dayKey = DAYS[new Date().getDay() - 1];
+    const now = new Date();
+    const dayKey = DAYS[now.getDay() - 1];
     if (!dayKey) {
-      return `<div class="widget-body sotd-widget"><p class="sotd-empty">No activity today &mdash; enjoy the weekend! 🎉</p></div>`;
+      return `<div class="widget-body sotd-widget"><p class="sotd-empty">No activities today &mdash; enjoy the weekend! 🎉</p></div>`;
     }
-    const bucket = Math.floor(Date.now() / SOTD_IMAGE_STALE_MS);
-    const url = `${sotdImagePath(dayKey)}?v=${bucket}`;
-    return `<div class="widget-body sotd-widget">
-      <img class="sotd-image" src="${url}" alt="Start of the day activity for ${DAY_LABELS[dayKey]}" onerror="handleSotdImageError(this, '${DAY_LABELS[dayKey]}')">
-    </div>`;
+    const maths = sotdMathsBody(sotdLoad(SOTD_MATHS_PATH, "text"), now);
+    const english = sotdEnglishBody(sotdLoad(SOTD_WORDS_PATH, "json"), dayKey);
+    const picture = sotdPictureBody(sotdLoad(SOTD_PICTURE_PATH, "json"));
+    return `<div class="widget-body sotd-widget"><div class="sotd-panels">
+      ${sotdPanel("maths", "Maths", SotdIcons.maths, maths)}
+      ${sotdPanel("english", "English", SotdIcons.english, english)}
+      ${sotdPanel("picture-panel", "Pictures", SotdIcons.picture, picture)}
+    </div></div>`;
   },
 
-  // Admin form: a static skeleton: initAdminForm() below wires it up to the
-  // real GitHub-backed uploads once it's in the DOM.
+  // Static skeleton; initAdminForm() fills it in and wires up the buttons.
   renderAdminForm() {
-    const dayCards = DAYS.map((d) => `
-      <div class="day-card" data-day="${d}">
-        <span class="day-name">${DAY_LABELS[d]}</span>
-        <div class="day-thumb" data-role="thumb"><p class="sotd-form-status">Checking&hellip;</p></div>
-        <span class="day-updated" data-role="updated">&nbsp;</span>
-        <button type="button" class="day-replace" data-role="replace">Replace image&hellip;</button>
-      </div>
+    const wordRows = SOTD_WORD_DAYS.map((d) => `
+      <label class="sotd-words-row">
+        <span class="sotd-words-day">${DAY_LABELS[d]}</span>
+        <input type="text" data-word-day="${d}" placeholder="e.g. volcano, lava, erupt" autocomplete="off">
+        <span class="sotd-count" data-count="${d}"></span>
+      </label>
     `).join("");
 
     return `
-      <div class="batch-zone" data-role="batchZone">
-        <div class="batch-zone-text">
-          <strong>Upload a whole week</strong>
-          <span>Choose (or drop) up to 5 images &mdash; they'll fill Monday &rarr; Friday in order.</span>
-        </div>
-        <button type="button" class="btn-secondary btn-small" data-role="batchBtn">Choose images&hellip;</button>
-        <input type="file" accept="image/*" multiple data-role="batchInput" style="display:none;">
+      <div class="sotd-admin">
+        <p class="hint">The board always shows three activities: <strong>Maths</strong>, <strong>English</strong> and a <strong>Picture</strong> challenge. Each section below saves on its own, straight to GitHub, as soon as you click its button.</p>
+
+        <section class="sotd-admin-section">
+          <h4 class="sotd-admin-h"><span class="sotd-admin-badge maths">${SotdIcons.maths}</span>Maths</h4>
+          <p class="hint">Start with <code># Maths</code>, then put each day's date as <code>dd.mm.yy</code> on its own line with that day's questions underneath, one per line. You can paste straight in from Word.</p>
+          <textarea rows="14" data-role="mathsText" spellcheck="false" placeholder="# Maths&#10;&#10;30.11.26&#10;24 + 1 =&#10;36 - 1 =&#10;10, 20, __, 40"></textarea>
+          <p class="sotd-check" data-role="mathsCheck">Loading&hellip;</p>
+          <div class="sotd-actions">
+            <button type="button" class="btn-primary btn-small" data-role="mathsSave">Save Maths</button>
+            <span class="sotd-saved" data-role="mathsSaved"></span>
+          </div>
+        </section>
+
+        <section class="sotd-admin-section">
+          <h4 class="sotd-admin-h"><span class="sotd-admin-badge english">${SotdIcons.english}</span>English: words</h4>
+          <p class="hint">Separate the words with commas. The board shows the first three for each day. There are no words on Fridays.</p>
+          ${wordRows}
+          <div class="sotd-actions">
+            <button type="button" class="btn-primary btn-small" data-role="wordsSave">Save words</button>
+            <span class="sotd-saved" data-role="wordsSaved"></span>
+          </div>
+        </section>
+
+        <section class="sotd-admin-section">
+          <h4 class="sotd-admin-h"><span class="sotd-admin-badge picture">${SotdIcons.picture}</span>Pictures</h4>
+          <p class="hint">Type a topic and a picture to draw will be created. Check it, and click <em>Use this picture</em> to put it on the board. It's made by the free Pollinations.ai service, which is only sent the topic words.</p>
+          <div class="row">
+            <label class="field"><span>Topic</span><input type="text" data-role="picTopic" maxlength="80" placeholder="e.g. Volcanoes" autocomplete="off"></label>
+            <label class="field" style="max-width:240px;"><span>Style</span>
+              <select data-role="picStyle">
+                <option value="colour">Colourful cartoon</option>
+                <option value="lines">Black &amp; white line drawing</option>
+              </select>
+            </label>
+          </div>
+          <div class="sotd-actions" style="margin:0 0 10px;">
+            <button type="button" class="btn-secondary btn-small" data-role="picGenerate">Create picture</button>
+          </div>
+          <div class="sotd-pic-wrap">
+            <div class="sotd-pic-box" data-role="picPreview"><p class="sotd-form-status">No picture yet</p></div>
+            <div class="sotd-pic-side">
+              <p class="sotd-check" data-role="picStatus"></p>
+              <div class="sotd-actions">
+                <button type="button" class="btn-primary btn-small" data-role="picUse" disabled>Use this picture</button>
+                <button type="button" class="btn-secondary btn-small" data-role="picAnother" disabled>Try another</button>
+              </div>
+              <div class="sotd-current" data-role="picCurrent"></div>
+            </div>
+          </div>
+        </section>
       </div>
-      <div class="sotd-day-grid" data-role="dayGrid">${dayCards}</div>
-      <p class="hint">Each upload saves straight to GitHub as soon as you pick a file &mdash; there's no separate save step for images. Export slides from PowerPoint as PNG (File &rarr; Export &rarr; Change File Type &rarr; PNG &rarr; Save Every Slide).</p>
     `;
   },
 
+  // Nothing here is stored in config.json: the three sections above commit
+  // their own files.
   readAdminForm() {
     return {};
   },
 
   initAdminForm(container, ctx) {
-    const grid = container.querySelector('[data-role="dayGrid"]');
-    const batchZone = container.querySelector('[data-role="batchZone"]');
-    const batchBtn = container.querySelector('[data-role="batchBtn"]');
-    const batchInput = container.querySelector('[data-role="batchInput"]');
+    const $ = (selector) => container.querySelector(selector);
 
-    const dayCard = (key) => grid.querySelector(`.day-card[data-day="${key}"]`);
-    const setThumb = (key, html) => {
-      const el = dayCard(key)?.querySelector('[data-role="thumb"]');
-      if (el) el.innerHTML = html;
+    const showSaved = (el, iso) => {
+      const s = sotdSavedText(iso);
+      el.textContent = s.text;
+      el.className = `sotd-saved ${s.cls}`;
     };
-    const setUpdated = (key, text, cls) => {
-      const el = dayCard(key)?.querySelector('[data-role="updated"]');
-      if (el) { el.textContent = text; el.className = `day-updated ${cls}`; }
+    const showMessage = (el, text, cls) => {
+      el.textContent = text;
+      el.className = `sotd-saved ${cls}`;
     };
 
-    async function refreshDay(key) {
-      const path = sotdImagePath(key);
-      const exists = await new Promise((resolve) => {
-        const img = new Image();
-        img.onload = () => resolve(true);
-        img.onerror = () => resolve(false);
-        img.src = ctx.imageUrl(path);
-      });
-      setThumb(key, exists ? `<img src="${ctx.imageUrl(path)}" alt="">` : `<p class="sotd-form-status">No image yet</p>`);
-      try {
-        const iso = await ctx.getLastCommitDate(path);
-        const rel = sotdRelativeTime(iso);
-        setUpdated(key, rel.text, rel.cls);
-      } catch {
-        setUpdated(key, "Couldn't check", "stale");
-      }
+    // ---- Maths ----
+    const mathsText = $('[data-role="mathsText"]');
+    const mathsCheck = $('[data-role="mathsCheck"]');
+    const mathsSave = $('[data-role="mathsSave"]');
+    const mathsSaved = $('[data-role="mathsSaved"]');
+
+    function updateMathsCheck() {
+      const setCheck = (text, cls) => { mathsCheck.textContent = text; mathsCheck.className = `sotd-check ${cls}`; };
+      if (!mathsText.value.trim()) return setCheck("Nothing here yet.", "warn");
+      const { days } = sotdParseMaths(mathsText.value);
+      if (!days.size) return setCheck("No dates found yet. Put each date as dd.mm.yy on its own line.", "bad");
+      const keys = [...days.keys()].sort((a, b) => a - b);
+      const empty = keys.filter((k) => !days.get(k).questions.length).map((k) => days.get(k).label);
+      const today = new Date();
+      const todayDay = days.get(sotdTodayKey(today));
+      let text = `${days.size} day${days.size === 1 ? "" : "s"} found, ${days.get(keys[0]).label} to ${days.get(keys[keys.length - 1]).label}. `;
+      text += todayDay && todayDay.questions.length
+        ? `Today (${sotdFormatDate(today)}) has ${todayDay.questions.length} question${todayDay.questions.length === 1 ? "" : "s"}.`
+        : `Nothing for today (${sotdFormatDate(today)}).`;
+      if (empty.length) text += ` No questions under ${empty.join(", ")}.`;
+      setCheck(text, empty.length ? "warn" : todayDay ? "ok" : "warn");
     }
 
-    async function uploadDay(key, file) {
-      setThumb(key, `<img src="${URL.createObjectURL(file)}" alt="">`);
-      setUpdated(key, "Uploading&hellip;", "aging");
+    mathsText.addEventListener("input", updateMathsCheck);
+    mathsSave.addEventListener("click", async () => {
+      mathsSave.disabled = true;
+      showMessage(mathsSaved, "Saving…", "aging");
       try {
-        const base64 = await readFileAsBase64(file);
-        await ctx.commitFile(sotdImagePath(key), base64, `Update Start of the Day image: ${DAY_LABELS[key]}`);
-        setUpdated(key, "Updated just now", "fresh");
+        const text = mathsText.value.replace(/\s+$/, "") + "\n";
+        await ctx.commitText(SOTD_MATHS_PATH, text, "Update Start of the Day maths challenges");
+        showSaved(mathsSaved, new Date().toISOString());
       } catch (err) {
-        setUpdated(key, `Upload failed: ${err.message}`, "stale");
+        showMessage(mathsSaved, `Save failed: ${err.message}`, "stale");
+      } finally {
+        mathsSave.disabled = false;
       }
-    }
-
-    async function uploadBatch(files) {
-      const list = Array.from(files).slice(0, 5);
-      for (let i = 0; i < list.length; i++) {
-        await uploadDay(DAYS[i], list[i]);
-      }
-    }
-
-    grid.querySelectorAll('[data-role="replace"]').forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const key = btn.closest(".day-card").dataset.day;
-        const picker = document.createElement("input");
-        picker.type = "file";
-        picker.accept = "image/*";
-        picker.onchange = () => { if (picker.files[0]) uploadDay(key, picker.files[0]); };
-        picker.click();
-      });
     });
 
-    batchBtn.addEventListener("click", () => batchInput.click());
-    batchInput.addEventListener("change", () => uploadBatch(batchInput.files));
-    ["dragenter", "dragover"].forEach((evt) =>
-      batchZone.addEventListener(evt, (e) => { e.preventDefault(); batchZone.classList.add("drag-over"); })
-    );
-    ["dragleave", "drop"].forEach((evt) =>
-      batchZone.addEventListener(evt, (e) => { e.preventDefault(); batchZone.classList.remove("drag-over"); })
-    );
-    batchZone.addEventListener("drop", (e) => {
-      e.preventDefault();
-      if (e.dataTransfer.files.length) uploadBatch(e.dataTransfer.files);
+    (async () => {
+      try {
+        const text = await ctx.readText(SOTD_MATHS_PATH);
+        if (text !== null) mathsText.value = text;
+      } catch (err) {
+        showMessage(mathsSaved, `Couldn't load the current file: ${err.message}`, "stale");
+      }
+      updateMathsCheck();
+      showSaved(mathsSaved, await ctx.getLastCommitDate(SOTD_MATHS_PATH));
+    })();
+
+    // ---- English: words ----
+    const wordInputs = {};
+    SOTD_WORD_DAYS.forEach((d) => { wordInputs[d] = $(`[data-word-day="${d}"]`); });
+    const wordsSave = $('[data-role="wordsSave"]');
+    const wordsSaved = $('[data-role="wordsSaved"]');
+
+    function updateWordCount(day) {
+      const n = sotdParseWords(wordInputs[day].value).length;
+      const el = $(`[data-count="${day}"]`);
+      el.textContent = n === 0 ? "" : n === SOTD_WORDS_SHOWN ? `${n} words ✓`
+        : n < SOTD_WORDS_SHOWN ? `${n} word${n === 1 ? "" : "s"}: add ${SOTD_WORDS_SHOWN - n} more`
+        : `${n} words: only the first ${SOTD_WORDS_SHOWN} are shown`;
+    }
+    SOTD_WORD_DAYS.forEach((d) => wordInputs[d].addEventListener("input", () => updateWordCount(d)));
+
+    wordsSave.addEventListener("click", async () => {
+      wordsSave.disabled = true;
+      showMessage(wordsSaved, "Saving…", "aging");
+      try {
+        const words = {};
+        SOTD_WORD_DAYS.forEach((d) => { words[d] = sotdParseWords(wordInputs[d].value).join(", "); });
+        await ctx.commitText(SOTD_WORDS_PATH, JSON.stringify(words, null, 2) + "\n", "Update Start of the Day words");
+        showSaved(wordsSaved, new Date().toISOString());
+      } catch (err) {
+        showMessage(wordsSaved, `Save failed: ${err.message}`, "stale");
+      } finally {
+        wordsSave.disabled = false;
+      }
     });
 
-    DAYS.forEach(refreshDay);
+    (async () => {
+      try {
+        const text = await ctx.readText(SOTD_WORDS_PATH);
+        const saved = text ? JSON.parse(text) : {};
+        SOTD_WORD_DAYS.forEach((d) => { wordInputs[d].value = saved[d] || ""; updateWordCount(d); });
+      } catch (err) {
+        showMessage(wordsSaved, `Couldn't load the current words: ${err.message}`, "stale");
+      }
+      showSaved(wordsSaved, await ctx.getLastCommitDate(SOTD_WORDS_PATH));
+    })();
+
+    // ---- Pictures ----
+    const picTopic = $('[data-role="picTopic"]');
+    const picStyle = $('[data-role="picStyle"]');
+    const picGenerate = $('[data-role="picGenerate"]');
+    const picPreview = $('[data-role="picPreview"]');
+    const picStatus = $('[data-role="picStatus"]');
+    const picUse = $('[data-role="picUse"]');
+    const picAnother = $('[data-role="picAnother"]');
+    const picCurrent = $('[data-role="picCurrent"]');
+    let candidate = null; // { blob, url, topic, style }
+
+    const setPicStatus = (text, cls) => { picStatus.textContent = text; picStatus.className = `sotd-check ${cls || ""}`; };
+    const setBusy = (busy) => {
+      picGenerate.disabled = busy;
+      picUse.disabled = busy || !candidate;
+      picAnother.disabled = busy || !candidate;
+    };
+
+    async function generate() {
+      const topic = picTopic.value.trim();
+      if (!topic) return setPicStatus("Type a topic first, e.g. Volcanoes.", "warn");
+      setBusy(true);
+      setPicStatus("Drawing your picture… this can take up to a minute.", "");
+      try {
+        const blob = await sotdGenerateImage(topic, picStyle.value, (msg) => setPicStatus(msg, ""));
+        if (candidate) URL.revokeObjectURL(candidate.url);
+        candidate = { blob, url: URL.createObjectURL(blob), topic, style: picStyle.value };
+        picPreview.innerHTML = `<img src="${candidate.url}" alt="">`;
+        setPicStatus("Happy with it? Click “Use this picture” to put it on the board, or “Try another”.", "ok");
+      } catch (err) {
+        setPicStatus(`Couldn't make a picture: ${err.message}`, "bad");
+      } finally {
+        setBusy(false);
+      }
+    }
+    picGenerate.addEventListener("click", generate);
+    picAnother.addEventListener("click", generate);
+
+    function showCurrent(meta, previewUrl, iso) {
+      const s = sotdSavedText(iso);
+      const src = previewUrl || ctx.imageUrl(`${SOTD_DIR}/${String(meta.file || "").replace(/[^\w.\-]/g, "")}`);
+      picCurrent.innerHTML = `<img src="${src}" alt=""><span>On the board now: <strong>${escapeHtml(meta.topic || "")}</strong><br>${escapeHtml(s.text)}</span>`;
+    }
+
+    picUse.addEventListener("click", async () => {
+      if (!candidate) return;
+      setBusy(true);
+      setPicStatus("Saving the picture…", "");
+      try {
+        const file = candidate.blob.type.includes("png") ? "picture.png" : "picture.jpg";
+        await ctx.commitFile(`${SOTD_DIR}/${file}`, await readFileAsBase64(candidate.blob), `Update Start of the Day picture: ${candidate.topic}`);
+        const meta = { topic: candidate.topic, style: candidate.style, file, updatedAt: new Date().toISOString() };
+        await ctx.commitText(SOTD_PICTURE_PATH, JSON.stringify(meta, null, 2) + "\n", `Update Start of the Day picture topic: ${candidate.topic}`);
+        showCurrent(meta, candidate.url, meta.updatedAt);
+        setPicStatus("Saved! It will show on the board within a minute or two.", "ok");
+      } catch (err) {
+        setPicStatus(`Save failed: ${err.message}`, "bad");
+      } finally {
+        setBusy(false);
+      }
+    });
+
+    (async () => {
+      try {
+        const text = await ctx.readText(SOTD_PICTURE_PATH);
+        if (!text) {
+          picCurrent.textContent = "No picture is on the board yet.";
+          return;
+        }
+        const meta = JSON.parse(text);
+        picTopic.value = meta.topic || "";
+        if (meta.style) picStyle.value = meta.style;
+        showCurrent(meta, null, meta.updatedAt);
+      } catch (err) {
+        picCurrent.textContent = `Couldn't load the current picture: ${err.message}`;
+      }
+    })();
   },
 };
 
