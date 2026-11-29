@@ -50,6 +50,15 @@ A widget whose configuration is files rather than form fields (like Start of the
 
 No other file needs to change — both `index.html` and `admin.html` pick up new types automatically.
 
+## Previewing the board at a different date or time
+
+To check what the board will show at a particular moment (which day's Maths and words, the word of the week, whether a scheduled widget is on or off) there are two ways, both of which leave the real board untouched:
+
+- **Admin page → Live preview:** pick a date and time (or step a day at a time with *Previous day* / *Next day*). The preview re-draws as if it were that moment, and the clock in its header keeps running from there. *Back to now* returns to real time. The preview also reflects edits you haven't saved yet, but it's a scaled-down approximation of the board.
+- **Full-size board:** the *Open the full-size board at this time* link opens `index.html?at=YYYY-MM-DDTHH:MM` (local time, e.g. `index.html?at=2026-12-03T08:00`). That's the real board at real size, with a yellow "Preview… Not live" banner and a *Back to live board* link so it can't be mistaken for the live display. You can also type that address yourself.
+
+How it works: everything a viewer would see change with the date or time asks `dashboardNow()` (in `assets/js/widgets.js`) instead of reading the clock directly, and the preview just shifts that by a fixed offset. Cache expiry and "saved 3 minutes ago" deliberately keep using the real clock. Weather always shows the real forecast, since it comes from a live service.
+
 ## Widget layout & scheduling
 
 Each widget has:

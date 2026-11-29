@@ -66,6 +66,13 @@
   const tokenStatus = document.getElementById("tokenStatus");
   const previewClassName = document.getElementById("previewClassName");
   const previewMain = document.getElementById("previewMain");
+  const previewClock = document.getElementById("previewClock");
+  const previewAt = document.getElementById("previewAt");
+  const previewPrev = document.getElementById("previewPrev");
+  const previewNext = document.getElementById("previewNext");
+  const previewNow = document.getElementById("previewNow");
+  const previewOpen = document.getElementById("previewOpen");
+  const previewTimeNote = document.getElementById("previewTimeNote");
 
   function initAdmin() {
     if (adminInitialised) return;
@@ -131,6 +138,35 @@
 
     saveConfigBtn.addEventListener("click", saveConfig);
     reloadConfigBtn.addEventListener("click", loadConfig);
+
+    // ---- Preview the board at a chosen date and time ----
+    const pad2 = (n) => String(n).padStart(2, "0");
+    // The value format <input type="datetime-local"> uses, in local time.
+    const toInputValue = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}T${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+
+    function applyPreviewTime() {
+      const value = previewAt.value;
+      const when = value ? new Date(value) : null;
+      setPreviewTime(when);
+      previewOpen.hidden = !when;
+      if (when) previewOpen.href = `index.html?at=${encodeURIComponent(value)}`;
+      previewNow.disabled = !when;
+      previewTimeNote.textContent = when
+        ? `Showing the board as at ${formatPreviewTime(when)}. The clock keeps running from there. Weather always shows the real forecast.`
+        : "";
+      updatePreview();
+    }
+    function stepPreviewDay(days) {
+      const base = previewAt.value ? new Date(previewAt.value) : dashboardNow();
+      base.setDate(base.getDate() + days);
+      previewAt.value = toInputValue(base);
+      applyPreviewTime();
+    }
+    previewAt.addEventListener("input", applyPreviewTime);
+    previewPrev.addEventListener("click", () => stepPreviewDay(-1));
+    previewNext.addEventListener("click", () => stepPreviewDay(1));
+    previewNow.addEventListener("click", () => { previewAt.value = ""; applyPreviewTime(); });
+    previewNow.disabled = true;
 
     loadConfig();
 
@@ -267,7 +303,8 @@
     previewMain.style.setProperty("--grid-columns", configState.gridColumns || 3);
     previewMain.style.gridTemplateColumns = `repeat(${configState.gridColumns || 3}, 1fr)`;
 
-    const now = new Date();
+    const now = dashboardNow();
+    previewClock.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     const widgets = (configState.widgets || [])
       .filter((w) => w.enabled !== false)
       .filter((w) => widgetIsVisibleNow(w, now))

@@ -8,7 +8,7 @@
   const mountedWidgets = new Map(); // widget id -> { dispose? }
 
   function updateClock() {
-    const now = new Date();
+    const now = dashboardNow();
     const hh = now.getHours().toString().padStart(2, "0");
     const mm = now.getMinutes().toString().padStart(2, "0");
     clockEl.textContent = `${hh}:${mm}`;
@@ -24,7 +24,7 @@
     classNameEl.textContent = config.className || "Our Class";
     document.documentElement.style.setProperty("--grid-columns", config.gridColumns || 3);
 
-    const now = new Date();
+    const now = dashboardNow();
     const widgets = (config.widgets || [])
       .filter((w) => w.enabled !== false)
       .filter((w) => widgetIsVisibleNow(w, now))
@@ -115,7 +115,23 @@
     }
   }
 
+  // index.html?at=2026-12-01T10:00 shows the board as it will look at that
+  // local date and time (the clock keeps running from there). A banner makes
+  // it obvious this isn't the live board.
+  function applyPreviewFromUrl() {
+    const at = new URLSearchParams(location.search).get("at");
+    if (!at) return;
+    const when = new Date(at);
+    if (isNaN(when)) return;
+    setPreviewTime(when);
+    const banner = document.createElement("div");
+    banner.className = "preview-banner";
+    banner.innerHTML = `<span>Preview: showing the board as at <strong>${formatPreviewTime(when)}</strong>. Not live.</span> <a href="${location.pathname}">Back to live board</a>`;
+    document.body.appendChild(banner);
+  }
+
   function start() {
+    applyPreviewFromUrl();
     updateClock();
     setInterval(updateClock, 1000);
     setInterval(reRenderIfVisibilityChanged, 15000);

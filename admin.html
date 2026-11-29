@@ -84,12 +84,25 @@
 
   <div class="card">
     <h2>Live preview</h2>
-    <p class="hint">Approximate preview only &mdash; actual board sizing depends on the display.</p>
+    <p class="hint">Approximate preview only &mdash; actual board sizing depends on the display. Pick a date and time to see what the board will show then: which day's Maths and words appear, the word of the week, and when any scheduled widget switches on or off.</p>
+    <div class="preview-time">
+      <label class="field">
+        <span>Preview the board at</span>
+        <input type="datetime-local" id="previewAt">
+      </label>
+      <div class="preview-time-actions">
+        <button type="button" class="btn-secondary btn-small" id="previewPrev">&larr; Previous day</button>
+        <button type="button" class="btn-secondary btn-small" id="previewNext">Next day &rarr;</button>
+        <button type="button" class="btn-secondary btn-small" id="previewNow">Back to now</button>
+        <a class="preview-open" id="previewOpen" href="index.html" target="_blank" rel="noopener" hidden>Open the full-size board at this time &#8599;</a>
+      </div>
+      <p class="preview-time-note" id="previewTimeNote"></p>
+    </div>
     <div class="preview-frame-wrap">
       <div class="board" id="previewBoard" style="height:50vh;">
         <header class="board-header">
           <div class="class-name" id="previewClassName">Our Class</div>
-          <div class="clock">--:--</div>
+          <div class="clock" id="previewClock">--:--</div>
         </header>
         <main class="board-main" id="previewMain"></main>
       </div>

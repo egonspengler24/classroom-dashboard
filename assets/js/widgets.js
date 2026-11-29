@@ -43,6 +43,40 @@ function escapeHtml(str) {
   ));
 }
 
+// ---- "Now" for the dashboard, with preview support ----
+//
+// Everything a viewer would see change with the date or time (which day's
+// content to show, widget schedules, the header clock) asks dashboardNow()
+// rather than reading the clock directly. Normally that's just the real time,
+// but the admin page's "preview the board at..." picker and the board's
+// ?at=YYYY-MM-DDTHH:MM link shift it by a fixed offset, so the clock keeps
+// running from the chosen moment. Real-time bookkeeping (cache expiry, "saved
+// 3 minutes ago") deliberately keeps using the real clock.
+const TimeTravel = { offsetMs: 0, active: false };
+
+function dashboardNow() {
+  return new Date(Date.now() + TimeTravel.offsetMs);
+}
+
+// Pass a Date to preview that moment, or null to go back to the real time.
+function setPreviewTime(date) {
+  if (date instanceof Date && !isNaN(date)) {
+    TimeTravel.offsetMs = date.getTime() - Date.now();
+    TimeTravel.active = true;
+  } else {
+    TimeTravel.offsetMs = 0;
+    TimeTravel.active = false;
+  }
+}
+
+function isPreviewingTime() {
+  return TimeTravel.active;
+}
+
+function formatPreviewTime(date) {
+  return date.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+}
+
 // Small line-icon set shown next to each widget's title. Kept as plain
 // inline SVG (currentColor stroke) so there's no external asset or font
 // dependency and icons always match the widget-title color.
@@ -329,7 +363,7 @@ WidgetTypes["dinner-menu"] = {
       return `<div class="widget-body dinner-widget"><p class="dinner-status dinner-error">Couldn't load the lunch menu.</p></div>`;
     }
 
-    const { dayKey, options } = lunchMenuForDate(entry.data, new Date());
+    const { dayKey, options } = lunchMenuForDate(entry.data, dashboardNow());
     if (!dayKey) {
       return `<div class="widget-body dinner-widget"><p class="dinner-empty">No school lunch today &mdash; enjoy the weekend! 🎉</p></div>`;
     }
@@ -420,7 +454,7 @@ WidgetTypes["word-of-the-week"] = {
     }
 
     const list = entry.data;
-    const item = list[isoWeekNumber(new Date()) % list.length];
+    const item = list[isoWeekNumber(dashboardNow()) % list.length];
 
     return `<div class="widget-body word-widget">
       <p class="word-headline">${escapeHtml(item.word || "")}</p>
@@ -848,7 +882,7 @@ WidgetTypes["start-of-day"] = {
   },
 
   renderDisplay() {
-    const now = new Date();
+    const now = dashboardNow();
     const dayKey = DAYS[now.getDay() - 1];
     if (!dayKey) {
       return `<div class="widget-body sotd-widget"><p class="sotd-empty">No activities today &mdash; enjoy the weekend! 🎉</p></div>`;
@@ -1118,7 +1152,7 @@ WidgetTypes["start-of-day"] = {
   },
 };
 
-function widgetIsVisibleNow(widget, now = new Date()) {
+function widgetIsVisibleNow(widget, now = dashboardNow()) {
   const sched = widget.schedule || {};
   if (!sched.start && !sched.end) return true;
   const hhmm = now.getHours().toString().padStart(2, "0") + ":" + now.getMinutes().toString().padStart(2, "0");
