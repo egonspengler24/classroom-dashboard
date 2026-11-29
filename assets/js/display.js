@@ -3,12 +3,17 @@
   const clockEl = document.getElementById("clock");
   const mainEl = document.getElementById("boardMain");
 
+  // widgets.js provides dashboardNow()/setPreviewTime(); if the browser is
+  // briefly holding an older widgets.js alongside this newer file, fall back
+  // to the real time instead of failing to draw the board at all.
+  const currentTime = () => (typeof dashboardNow === "function" ? dashboardNow() : new Date());
+
   let currentConfig = null;
   let lastConfigJson = null;
   const mountedWidgets = new Map(); // widget id -> { dispose? }
 
   function updateClock() {
-    const now = dashboardNow();
+    const now = currentTime();
     const hh = now.getHours().toString().padStart(2, "0");
     const mm = now.getMinutes().toString().padStart(2, "0");
     clockEl.textContent = `${hh}:${mm}`;
@@ -24,7 +29,7 @@
     classNameEl.textContent = config.className || "Our Class";
     document.documentElement.style.setProperty("--grid-columns", config.gridColumns || 3);
 
-    const now = dashboardNow();
+    const now = currentTime();
     const widgets = (config.widgets || [])
       .filter((w) => w.enabled !== false)
       .filter((w) => widgetIsVisibleNow(w, now))
@@ -122,7 +127,7 @@
     const at = new URLSearchParams(location.search).get("at");
     if (!at) return;
     const when = new Date(at);
-    if (isNaN(when)) return;
+    if (isNaN(when) || typeof setPreviewTime !== "function") return;
     setPreviewTime(when);
     const banner = document.createElement("div");
     banner.className = "preview-banner";

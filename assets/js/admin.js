@@ -1,4 +1,18 @@
 (function () {
+  // Look up an element on the page, but never return null. The browser may
+  // briefly hold an older admin.html while it runs this newer script (or the
+  // other way round) -- GitHub Pages lets files be cached for up to 10
+  // minutes, separately for each file. A missing piece of UI should then
+  // simply do nothing, rather than throw and stop the whole page loading.
+  const byId = (id) => document.getElementById(id) || document.createElement("div");
+
+  // The same goes for the shared helpers in widgets.js that the "preview at a
+  // chosen time" feature uses: if an older widgets.js is still cached, fall
+  // back to the real time rather than throwing.
+  const previewNow_ = () => (typeof dashboardNow === "function" ? dashboardNow() : new Date());
+  const setPreview_ = (d) => { if (typeof setPreviewTime === "function") setPreviewTime(d); };
+  const formatPreview_ = (d) => (typeof formatPreviewTime === "function" ? formatPreviewTime(d) : d.toLocaleString());
+
   // SHA-256 of the admin password. This is a *soft* deterrent, not real
   // security -- anyone with the browser devtools open can bypass it. Real
   // protection for the write path comes from the GitHub token below, which
@@ -12,15 +26,15 @@
   // Shown at the top of the page and in save errors, so it's easy to tell
   // which copy of the page someone is actually running (an already-open tab
   // keeps running old code until it's reloaded). Bump when fixing something.
-  const ADMIN_VERSION = "2026-11-29.3";
+  const ADMIN_VERSION = "2026-11-29.4";
 
   // ---------- Login ----------
-  const loginWrap = document.getElementById("loginWrap");
-  const adminWrap = document.getElementById("adminWrap");
-  const loginForm = document.getElementById("loginForm");
-  const loginPassword = document.getElementById("loginPassword");
-  const loginError = document.getElementById("loginError");
-  const logoutBtn = document.getElementById("logoutBtn");
+  const loginWrap = byId("loginWrap");
+  const adminWrap = byId("adminWrap");
+  const loginForm = byId("loginForm");
+  const loginPassword = byId("loginPassword");
+  const loginError = byId("loginError");
+  const logoutBtn = byId("logoutBtn");
 
   async function sha256Hex(text) {
     const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
@@ -47,9 +61,14 @@
   function showAdmin() {
     loginWrap.style.display = "none";
     adminWrap.style.display = "block";
-    document.getElementById("adminVersion").textContent = `Page version ${ADMIN_VERSION}`;
     initAdmin();
-    watchForNewVersion();
+    // Diagnostic extras come second and can never stop the page working.
+    try {
+      byId("adminVersion").textContent = `Page version ${ADMIN_VERSION}`;
+      watchForNewVersion();
+    } catch (err) {
+      console.error(err);
+    }
   }
 
   // A tab that's been open for a while keeps running the code it loaded, and
@@ -73,7 +92,7 @@
   function watchForNewVersion() {
     if (watchingForNewVersion) return;
     watchingForNewVersion = true;
-    const banner = document.getElementById("updateBanner");
+    const banner = byId("updateBanner");
     const check = async () => {
       try {
         if (!banner.hidden || !(await newerVersionAvailable())) return;
@@ -82,8 +101,8 @@
         // Offline or similar: just try again next time.
       }
     };
-    document.getElementById("updateNowBtn").addEventListener("click", async () => {
-      document.getElementById("updateNowBtn").disabled = true;
+    byId("updateNowBtn").addEventListener("click", async () => {
+      byId("updateNowBtn").disabled = true;
       // Refresh the browser's stored copies first, so the reload really
       // picks up the new code rather than the old cached files.
       await Promise.all(WATCHED_FILES.concat(["assets/js/display.js"]).map((f) => fetch(f, { cache: "reload" }).catch(() => null)));
@@ -98,29 +117,29 @@
   let configState = null;
   let adminInitialised = false;
 
-  const classNameInput = document.getElementById("classNameInput");
-  const gridColumnsInput = document.getElementById("gridColumnsInput");
-  const pollIntervalInput = document.getElementById("pollIntervalInput");
-  const widgetListEl = document.getElementById("widgetList");
-  const addWidgetType = document.getElementById("addWidgetType");
-  const addWidgetBtn = document.getElementById("addWidgetBtn");
-  const saveConfigBtn = document.getElementById("saveConfigBtn");
-  const reloadConfigBtn = document.getElementById("reloadConfigBtn");
-  const saveStatus = document.getElementById("saveStatus");
-  const ghToken = document.getElementById("ghToken");
-  const ghRepo = document.getElementById("ghRepo");
-  const saveTokenBtn = document.getElementById("saveTokenBtn");
-  const forgetTokenBtn = document.getElementById("forgetTokenBtn");
-  const tokenStatus = document.getElementById("tokenStatus");
-  const previewClassName = document.getElementById("previewClassName");
-  const previewMain = document.getElementById("previewMain");
-  const previewClock = document.getElementById("previewClock");
-  const previewAt = document.getElementById("previewAt");
-  const previewPrev = document.getElementById("previewPrev");
-  const previewNext = document.getElementById("previewNext");
-  const previewNow = document.getElementById("previewNow");
-  const previewOpen = document.getElementById("previewOpen");
-  const previewTimeNote = document.getElementById("previewTimeNote");
+  const classNameInput = byId("classNameInput");
+  const gridColumnsInput = byId("gridColumnsInput");
+  const pollIntervalInput = byId("pollIntervalInput");
+  const widgetListEl = byId("widgetList");
+  const addWidgetType = byId("addWidgetType");
+  const addWidgetBtn = byId("addWidgetBtn");
+  const saveConfigBtn = byId("saveConfigBtn");
+  const reloadConfigBtn = byId("reloadConfigBtn");
+  const saveStatus = byId("saveStatus");
+  const ghToken = byId("ghToken");
+  const ghRepo = byId("ghRepo");
+  const saveTokenBtn = byId("saveTokenBtn");
+  const forgetTokenBtn = byId("forgetTokenBtn");
+  const tokenStatus = byId("tokenStatus");
+  const previewClassName = byId("previewClassName");
+  const previewMain = byId("previewMain");
+  const previewClock = byId("previewClock");
+  const previewAt = byId("previewAt");
+  const previewPrev = byId("previewPrev");
+  const previewNext = byId("previewNext");
+  const previewNow = byId("previewNow");
+  const previewOpen = byId("previewOpen");
+  const previewTimeNote = byId("previewTimeNote");
 
   function initAdmin() {
     if (adminInitialised) return;
@@ -195,17 +214,17 @@
     function applyPreviewTime() {
       const value = previewAt.value;
       const when = value ? new Date(value) : null;
-      setPreviewTime(when);
+      setPreview_(when);
       previewOpen.hidden = !when;
       if (when) previewOpen.href = `index.html?at=${encodeURIComponent(value)}`;
       previewNow.disabled = !when;
       previewTimeNote.textContent = when
-        ? `Showing the board as at ${formatPreviewTime(when)}. The clock keeps running from there. Weather always shows the real forecast.`
+        ? `Showing the board as at ${formatPreview_(when)}. The clock keeps running from there. Weather always shows the real forecast.`
         : "";
       updatePreview();
     }
     function stepPreviewDay(days) {
-      const base = previewAt.value ? new Date(previewAt.value) : dashboardNow();
+      const base = previewAt.value ? new Date(previewAt.value) : previewNow_();
       base.setDate(base.getDate() + days);
       previewAt.value = toInputValue(base);
       applyPreviewTime();
@@ -351,7 +370,7 @@
     previewMain.style.setProperty("--grid-columns", configState.gridColumns || 3);
     previewMain.style.gridTemplateColumns = `repeat(${configState.gridColumns || 3}, 1fr)`;
 
-    const now = dashboardNow();
+    const now = previewNow_();
     previewClock.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
     const widgets = (configState.widgets || [])
       .filter((w) => w.enabled !== false)
