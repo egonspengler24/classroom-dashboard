@@ -23,8 +23,16 @@
 </div>
 
 <div class="admin-wrap" id="adminWrap" style="display:none;">
+  <div class="update-banner" id="updateBanner" hidden>
+    <span>A newer version of this page is available. Please refresh to avoid errors.</span>
+    <button type="button" class="btn-primary btn-small" id="updateNowBtn">Refresh now</button>
+  </div>
+
   <div class="admin-header">
-    <h1>Class Dashboard &mdash; Admin</h1>
+    <div>
+      <h1>Class Dashboard &mdash; Admin</h1>
+      <div class="admin-version" id="adminVersion"></div>
+    </div>
     <button class="btn-secondary btn-small" id="logoutBtn">Log out</button>
   </div>
 

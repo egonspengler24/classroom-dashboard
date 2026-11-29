@@ -21,6 +21,12 @@ The admin page needs a GitHub **Personal Access Token** to save changes, because
 
 The token is stored only in that browser's `localStorage` — it is never sent anywhere except directly to GitHub's API. Don't do this on a shared/public computer, and don't send the token itself over email/chat if you're passing it to another device — read it out or use a password manager instead.
 
+### If saving fails
+
+- The admin page shows its **page version** under the title, and every save error ends with it, e.g. `(admin page 2026-11-29.3)`. If someone reports an error, check that version matches the latest: a tab that's been open for a while keeps running the code it loaded, and GitHub Pages lets browsers hold on to scripts for up to 10 minutes after a change.
+- The page checks for this itself (when it opens, when you return to the tab, and every 5 minutes). If newer code is available a yellow bar appears at the top with a **Refresh now** button, which re-downloads the files and reloads. Hard-refreshing (Ctrl+Shift+R, or Cmd+Shift+R on a Mac) does the same by hand.
+- All of the admin page's lookups against GitHub bypass the browser cache (`cache: "no-store"` plus a changing query string). This matters: GitHub allows replies to be cached for 60 seconds, and a cached reply used for the wrong request once caused `Invalid request. "sha" wasn't supplied` errors.
+
 ## Widgets
 
 - **What's for Lunch** — fully autonomous, like Word of the Week: shows today's Red/Green/Blue meal choices, read from [`data/lunch-menu.json`](data/lunch-menu.json). That file encodes the menu as a repeating cycle (`cycleAnchorDate` — a Monday marking the start of "week 1" — plus `cycleLengthWeeks` and a `weeks` array), so the board works out which week applies to any date by counting whole weeks since the anchor, modulo the cycle length. This means the cycle repeats indefinitely in both directions, not just across the date range the source menu happened to list. To update the menu (new cycle, corrected dish, different length), edit that JSON file directly on GitHub — nothing in the admin page needs to change.

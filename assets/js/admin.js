@@ -9,6 +9,10 @@
   const REPO_KEY = "cd_gh_repo";
   const CONFIG_PATH = "config.json";
   const DEFAULT_REPO = "egonspengler24/classroom-dashboard";
+  // Shown at the top of the page and in save errors, so it's easy to tell
+  // which copy of the page someone is actually running (an already-open tab
+  // keeps running old code until it's reloaded). Bump when fixing something.
+  const ADMIN_VERSION = "2026-11-29.3";
 
   // ---------- Login ----------
   const loginWrap = document.getElementById("loginWrap");
@@ -43,7 +47,51 @@
   function showAdmin() {
     loginWrap.style.display = "none";
     adminWrap.style.display = "block";
+    document.getElementById("adminVersion").textContent = `Page version ${ADMIN_VERSION}`;
     initAdmin();
+    watchForNewVersion();
+  }
+
+  // A tab that's been open for a while keeps running the code it loaded, and
+  // browsers may also hold older copies for several minutes after a change.
+  // So compare the scripts this page loaded (the cached copies) with the
+  // current ones on the server, and offer a one-click refresh if they differ.
+  const WATCHED_FILES = ["assets/js/admin.js", "assets/js/widgets.js", "assets/css/style.css", "admin.html"];
+  let watchingForNewVersion = false;
+
+  async function newerVersionAvailable() {
+    for (const file of WATCHED_FILES) {
+      const [loaded, current] = await Promise.all([
+        fetch(file, { cache: "force-cache" }).then((r) => r.text()),
+        fetch(`${file}?_=${Date.now()}`, { cache: "no-store" }).then((r) => r.text()),
+      ]);
+      if (loaded !== current) return true;
+    }
+    return false;
+  }
+
+  function watchForNewVersion() {
+    if (watchingForNewVersion) return;
+    watchingForNewVersion = true;
+    const banner = document.getElementById("updateBanner");
+    const check = async () => {
+      try {
+        if (!banner.hidden || !(await newerVersionAvailable())) return;
+        banner.hidden = false;
+      } catch (err) {
+        // Offline or similar: just try again next time.
+      }
+    };
+    document.getElementById("updateNowBtn").addEventListener("click", async () => {
+      document.getElementById("updateNowBtn").disabled = true;
+      // Refresh the browser's stored copies first, so the reload really
+      // picks up the new code rather than the old cached files.
+      await Promise.all(WATCHED_FILES.concat(["assets/js/display.js"]).map((f) => fetch(f, { cache: "reload" }).catch(() => null)));
+      location.reload();
+    });
+    setTimeout(check, 3000);
+    setInterval(check, 5 * 60 * 1000);
+    window.addEventListener("focus", check);
   }
 
   // ---------- Admin state ----------
@@ -354,17 +402,22 @@
   async function commitFileToRepo(path, base64Content, message) {
     const headers = githubHeaders();
     const apiBase = `https://api.github.com/repos/${githubRepo()}/contents/${path}`;
+    const fail = (text) => new Error(`${text} (admin page ${ADMIN_VERSION})`);
 
-    // The sha of the version being replaced, or undefined if the file is new.
+    // The sha of the version being replaced (undefined if the file is new),
+    // plus the HTTP status of the lookup for use in error messages. The
+    // changing query string is belt and braces on top of no-store, in case
+    // anything between the browser and GitHub (a school web filter, say)
+    // caches replies regardless.
     async function currentSha() {
-      const getRes = await fetch(apiBase, { headers, cache: "no-store" });
-      if (getRes.status === 404) return undefined;
+      const getRes = await fetch(`${apiBase}?ref=main&_=${Date.now()}`, { headers, cache: "no-store" });
+      if (getRes.status === 404) return { sha: undefined, status: 404 };
       if (!getRes.ok) {
-        throw new Error(`Couldn't check the existing file (HTTP ${getRes.status}). Check the token and repo name.`);
+        throw fail(`Couldn't check the existing file (HTTP ${getRes.status}). Check the token and repo name.`);
       }
       const sha = (await getRes.json()).sha;
-      if (typeof sha !== "string") throw new Error("GitHub's reply didn't include the file's version. Please try again.");
-      return sha;
+      if (typeof sha !== "string") throw fail("GitHub's reply didn't include the file's version. Please try again.");
+      return { sha, status: getRes.status };
     }
 
     async function put(sha) {
@@ -375,20 +428,25 @@
       });
     }
 
-    let putRes = await put(await currentSha());
+    let lookup = await currentSha();
+    let putRes = await put(lookup.sha);
     if (!putRes.ok && (putRes.status === 409 || putRes.status === 422)) {
       // The file changed (or appeared) between our lookup and the save, e.g.
       // someone else saved at the same moment. Look again and retry once.
       const first = await putRes.json().catch(() => ({}));
       if (/sha/i.test(first.message || "")) {
-        putRes = await put(await currentSha());
+        lookup = await currentSha();
+        putRes = await put(lookup.sha);
       } else {
-        throw new Error(first.message || `HTTP ${putRes.status}`);
+        throw fail(first.message || `HTTP ${putRes.status}`);
       }
     }
     if (!putRes.ok) {
       const errJson = await putRes.json().catch(() => ({}));
-      throw new Error(errJson.message || `HTTP ${putRes.status}`);
+      const detail = lookup.sha === undefined
+        ? ` Looking up ${path} found no existing file (HTTP ${lookup.status}), but GitHub says one is there.`
+        : "";
+      throw fail((errJson.message || `HTTP ${putRes.status}`) + detail);
     }
     return putRes.json();
   }
@@ -401,7 +459,7 @@
     if (!token) return null;
     try {
       const res = await fetch(
-        `https://api.github.com/repos/${githubRepo()}/commits?path=${encodeURIComponent(path)}&per_page=1`,
+        `https://api.github.com/repos/${githubRepo()}/commits?path=${encodeURIComponent(path)}&sha=main&per_page=1&_=${Date.now()}`,
         { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }, cache: "no-store" }
       );
       if (!res.ok) return null;
@@ -419,7 +477,7 @@
   async function readRepoText(path) {
     const token = localStorage.getItem(TOKEN_KEY);
     const res = token
-      ? await fetch(`https://api.github.com/repos/${githubRepo()}/contents/${path}`, {
+      ? await fetch(`https://api.github.com/repos/${githubRepo()}/contents/${path}?ref=main&_=${Date.now()}`, {
           headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.raw+json" },
           cache: "no-store",
         })
