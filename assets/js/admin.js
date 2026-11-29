@@ -344,23 +344,48 @@
   // (text) and any widget's uploaded files (e.g. Start of the Day's images)
   // all go through this same GET-sha-then-PUT dance against the GitHub
   // Contents API. `base64Content` must already be base64-encoded.
+  //
+  // Every GitHub lookup here uses cache: "no-store". GitHub lets browsers
+  // cache these API replies for 60 seconds, and the cached copy is shared
+  // between requests for the same address, so without it a save that follows
+  // soon after a read (or an earlier save) can be handed the wrong reply:
+  // another request's file contents (no "sha" in them -> GitHub rejects the
+  // save with "sha wasn't supplied") or an out-of-date sha.
   async function commitFileToRepo(path, base64Content, message) {
     const headers = githubHeaders();
     const apiBase = `https://api.github.com/repos/${githubRepo()}/contents/${path}`;
 
-    let sha;
-    const getRes = await fetch(apiBase, { headers });
-    if (getRes.ok) {
-      sha = (await getRes.json()).sha;
-    } else if (getRes.status !== 404) {
-      throw new Error(`Couldn't check the existing file (HTTP ${getRes.status}). Check the token and repo name.`);
+    // The sha of the version being replaced, or undefined if the file is new.
+    async function currentSha() {
+      const getRes = await fetch(apiBase, { headers, cache: "no-store" });
+      if (getRes.status === 404) return undefined;
+      if (!getRes.ok) {
+        throw new Error(`Couldn't check the existing file (HTTP ${getRes.status}). Check the token and repo name.`);
+      }
+      const sha = (await getRes.json()).sha;
+      if (typeof sha !== "string") throw new Error("GitHub's reply didn't include the file's version. Please try again.");
+      return sha;
     }
 
-    const putRes = await fetch(apiBase, {
-      method: "PUT",
-      headers: { ...headers, "Content-Type": "application/json" },
-      body: JSON.stringify({ message, content: base64Content, sha, branch: "main" }),
-    });
+    async function put(sha) {
+      return fetch(apiBase, {
+        method: "PUT",
+        headers: { ...headers, "Content-Type": "application/json" },
+        body: JSON.stringify({ message, content: base64Content, sha, branch: "main" }),
+      });
+    }
+
+    let putRes = await put(await currentSha());
+    if (!putRes.ok && (putRes.status === 409 || putRes.status === 422)) {
+      // The file changed (or appeared) between our lookup and the save, e.g.
+      // someone else saved at the same moment. Look again and retry once.
+      const first = await putRes.json().catch(() => ({}));
+      if (/sha/i.test(first.message || "")) {
+        putRes = await put(await currentSha());
+      } else {
+        throw new Error(first.message || `HTTP ${putRes.status}`);
+      }
+    }
     if (!putRes.ok) {
       const errJson = await putRes.json().catch(() => ({}));
       throw new Error(errJson.message || `HTTP ${putRes.status}`);
@@ -377,7 +402,7 @@
     try {
       const res = await fetch(
         `https://api.github.com/repos/${githubRepo()}/commits?path=${encodeURIComponent(path)}&per_page=1`,
-        { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" } }
+        { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" }, cache: "no-store" }
       );
       if (!res.ok) return null;
       const commits = await res.json();
@@ -396,6 +421,7 @@
     const res = token
       ? await fetch(`https://api.github.com/repos/${githubRepo()}/contents/${path}`, {
           headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github.raw+json" },
+          cache: "no-store",
         })
       : await fetch(`${path}?_=${Date.now()}`, { cache: "no-store" });
     if (res.status === 404) return null;
