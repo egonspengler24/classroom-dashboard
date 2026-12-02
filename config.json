@@ -10,7 +10,7 @@
       "enabled": true,
       "colSpan": 1,
       "rowSpan": 1,
-      "order": 4,
+      "order": 1,
       "schedule": {
         "start": "",
         "end": ""
@@ -44,9 +44,9 @@
       "type": "start-of-day",
       "title": "SODA",
       "enabled": true,
-      "colSpan": 2,
+      "colSpan": 3,
       "rowSpan": 2,
-      "order": 7,
+      "order": 4,
       "schedule": {
         "start": "",
         "end": ""
@@ -60,7 +60,7 @@
       "enabled": true,
       "colSpan": 1,
       "rowSpan": 1,
-      "order": 8,
+      "order": 3,
       "schedule": {
         "start": "",
         "end": ""
@@ -74,7 +74,7 @@
       "enabled": true,
       "colSpan": 1,
       "rowSpan": 1,
-      "order": 9,
+      "order": 2,
       "schedule": {
         "start": "",
         "end": ""
