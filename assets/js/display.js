@@ -10,7 +10,22 @@
 
   let currentConfig = null;
   let lastConfigJson = null;
-  const mountedWidgets = new Map(); // widget id -> { dispose? }
+  const mountedWidgets = new Map(); // widget id -> { handle: { update?, dispose? }, settingsJson }
+
+  // Text and spacing scale: 1 on a 1920px-wide screen, growing on bigger ones,
+  // times the admin's "Text size" setting. The stylesheet multiplies its
+  // capped sizes by this (--ui-scale), so a big display isn't stuck with sizes
+  // chosen for a smaller one.
+  function applyScale(config) {
+    const auto = Math.max(1, window.innerWidth / 1920);
+    const dial = Number(config?.textScale) > 0 ? Number(config.textScale) : 1;
+    document.documentElement.style.setProperty("--ui-scale", String(+(auto * dial).toFixed(3)));
+  }
+
+  // SODA fits its Maths/English text to each panel (see fitSotdText).
+  function fitText() {
+    if (typeof fitSotdText === "function") fitSotdText(mainEl);
+  }
 
   function updateClock() {
     const now = currentTime();
@@ -21,13 +36,14 @@
 
   function disposeWidget(id) {
     const mounted = mountedWidgets.get(id);
-    if (mounted?.dispose) mounted.dispose();
+    if (mounted?.handle?.dispose) mounted.handle.dispose();
     mountedWidgets.delete(id);
   }
 
   function renderBoard(config) {
     classNameEl.textContent = config.className || "Our Class";
     document.documentElement.style.setProperty("--grid-columns", config.gridColumns || 3);
+    applyScale(config);
 
     const now = currentTime();
     const widgets = (config.widgets || [])
@@ -78,11 +94,19 @@
       card.querySelector(".widget-title").innerHTML = `${icon}<span>${safeTitle}</span>`;
 
       if (type?.mount) {
-        // Stateful widget: mount exactly once, then never touch its body again.
-        if (!mountedWidgets.has(w.id)) {
+        // Stateful widget: mount exactly once and leave its body alone after
+        // that, so e.g. a running countdown or playing video survives the
+        // board's periodic refresh. If its settings are edited, tell it (via
+        // the optional update() it returned) rather than rebuilding it.
+        const settingsJson = JSON.stringify(w.settings || {});
+        const existing = mountedWidgets.get(w.id);
+        if (!existing) {
           const body = document.createElement("div");
           card.appendChild(body);
-          mountedWidgets.set(w.id, type.mount(body, w.settings || {}) || {});
+          mountedWidgets.set(w.id, { handle: type.mount(body, w.settings || {}) || {}, settingsJson });
+        } else if (existing.settingsJson !== settingsJson) {
+          existing.settingsJson = settingsJson;
+          if (existing.handle.update) existing.handle.update(w.settings || {});
         }
       } else {
         // Stateless widget: safe to fully rebuild the body every render.
@@ -93,6 +117,7 @@
         card.insertAdjacentHTML("beforeend", bodyHtml);
       }
     });
+    fitText();
   }
 
   function reRenderIfVisibilityChanged() {
@@ -136,6 +161,15 @@
   }
 
   function start() {
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (!currentConfig) return;
+        applyScale(currentConfig);
+        fitText();
+      }, 150);
+    });
     applyPreviewFromUrl();
     updateClock();
     setInterval(updateClock, 1000);

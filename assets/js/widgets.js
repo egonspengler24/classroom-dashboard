@@ -16,8 +16,11 @@
  *     and wires up any interactivity/timers itself. display.js calls this
  *     exactly once per widget instance and never touches `container` again
  *     afterwards, so the widget's live state survives the board's periodic
- *     re-renders. May return `{ dispose() {...} }` to clean up (e.g. clear
- *     an interval) if the widget is later removed or scheduled out.
+ *     re-renders. May return `{ update(settings) {...}, dispose() {...} }`:
+ *     update() is called when the widget's settings are edited in the admin
+ *     page (so a change shows up without rebuilding the widget or losing
+ *     its state), dispose() cleans up (e.g. clears an interval) if the widget
+ *     is later removed or scheduled out.
  *     Such widgets should still provide renderDisplay() for the admin
  *     page's (non-interactive) live preview.
  *   - initAdminForm(container, ctx): for a widget whose configuration is
@@ -86,6 +89,7 @@ const HeaderIcons = {
   sunCloud: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="7" r="2.6"/><path d="M8 2.3v1M8 12v1M3 7h1M13 7h1M4.6 3.6l.7.7M11.4 3.6l-.7.7"/><path d="M9.5 16.5a4 4 0 0 1 .3-8 5 5 0 0 1 9 2.2 3.5 3.5 0 0 1-.8 6.8H9.5Z"/></svg>`,
   book: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6c-1.5-1.5-4-2-8-2v14c4 0 6.5.5 8 2 1.5-1.5 4-2 8-2V4c-4 0-6.5.5-8 2Z"/><path d="M12 6v14"/></svg>`,
   timer: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 2h6"/><path d="M12 2v2"/><circle cx="12" cy="13" r="8"/><path d="M12 9v4l3 2"/></svg>`,
+  play: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="4"/><path d="M10 9.2v5.6l5-2.8z" fill="currentColor"/></svg>`,
   sunrise: `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18h16"/><path d="M6 15a6 6 0 0 1 12 0"/><path d="M12 4v3"/><path d="M4.5 8.5l1.8 1.8"/><path d="M19.5 8.5l-1.8 1.8"/></svg>`,
 };
 
@@ -548,15 +552,19 @@ WidgetTypes.countdown = {
   // Built once by display.js and left alone on every later re-render, so
   // an in-progress countdown survives the board's periodic refresh.
   mount(container, settings) {
-    const presets = countdownPresets(settings);
     container.className = "widget-body countdown-widget";
     container.innerHTML = `
       <div class="countdown-display">00:00</div>
-      <div class="countdown-presets">
-        ${presets.map((secs) => `<button type="button" class="countdown-preset" data-seconds="${secs}">${formatCountdownShort(secs)}</button>`).join("")}
-        <button type="button" class="countdown-reset" title="Reset" aria-label="Reset">&#8635;</button>
-      </div>
+      <div class="countdown-presets"></div>
     `;
+    const presetsEl = container.querySelector(".countdown-presets");
+
+    function renderPresets(s) {
+      presetsEl.innerHTML = countdownPresets(s)
+        .map((secs) => `<button type="button" class="countdown-preset" data-seconds="${secs}">${formatCountdownShort(secs)}</button>`)
+        .join("") + `<button type="button" class="countdown-reset" title="Reset" aria-label="Reset">&#8635;</button>`;
+    }
+    renderPresets(settings);
 
     const displayEl = container.querySelector(".countdown-display");
     let intervalHandle = null;
@@ -596,12 +604,19 @@ WidgetTypes.countdown = {
       intervalHandle = setInterval(tick, 250);
     }
 
-    container.querySelectorAll(".countdown-preset").forEach((btn) => {
-      btn.addEventListener("click", () => start(parseInt(btn.dataset.seconds, 10)));
+    // One listener for the whole row, so the buttons can be rebuilt freely.
+    presetsEl.addEventListener("click", (e) => {
+      const btn = e.target.closest(".countdown-preset");
+      if (btn) start(parseInt(btn.dataset.seconds, 10));
+      else if (e.target.closest(".countdown-reset")) stop(true);
     });
-    container.querySelector(".countdown-reset").addEventListener("click", () => stop(true));
 
     return {
+      // Called by the board when the buttons are edited in the admin page.
+      // Only the buttons change; a countdown already running carries on.
+      update(newSettings) {
+        renderPresets(newSettings);
+      },
       dispose() {
         if (intervalHandle) clearInterval(intervalHandle);
       },
@@ -788,6 +803,35 @@ function sotdPictureBody(entry) {
   const shown = topic ? topic.charAt(0).toUpperCase() + topic.slice(1) : "";
   return `<div class="sotd-picture"><img src="${SOTD_DIR}/${file}?v=${encodeURIComponent(meta.updatedAt || "")}" alt="${escapeHtml(shown)}" onerror="handleSotdPictureError(this)"></div>
     ${shown ? `<p class="sotd-draw">Draw: <strong>${escapeHtml(shown)}</strong></p>` : ""}`;
+}
+
+// Makes the Maths and English text as large as will fit its panel, whatever
+// size the widget has been given and however big the screen is. The
+// stylesheet's size is only the starting point: it grows the panel's font
+// until the content would overflow, then settles on the largest size that
+// fits. Called by the board and the admin preview after each draw.
+function fitSotdText(root) {
+  (root || document).querySelectorAll(".sotd-maths .sotd-panel-body, .sotd-english .sotd-panel-body").forEach((body) => {
+    // "Loading..." and "nothing set yet" messages keep the stylesheet's size.
+    if (!body.querySelector(".sotd-questions, .sotd-words")) {
+      body.style.fontSize = "";
+      return;
+    }
+    const fits = (px) => {
+      body.style.fontSize = `${px}px`;
+      return body.scrollHeight <= body.clientHeight + 1 && body.scrollWidth <= body.clientWidth + 1;
+    };
+    let lo = 10;
+    let hi = Math.max(lo + 1, Math.min(body.clientWidth / 6, body.clientHeight / 4, 150));
+    if (fits(hi)) return; // plenty of room: use the biggest size we allow
+    if (!fits(lo)) return; // can't fit even at the smallest size
+    for (let i = 0; i < 9; i++) {
+      const mid = (lo + hi) / 2;
+      if (fits(mid)) lo = mid;
+      else hi = mid;
+    }
+    body.style.fontSize = `${lo.toFixed(1)}px`;
+  });
 }
 
 function handleSotdPictureError(imgEl) {
@@ -1149,6 +1193,190 @@ WidgetTypes["start-of-day"] = {
         picCurrent.textContent = `Couldn't load the current picture: ${err.message}`;
       }
     })();
+  },
+};
+
+// ---- Video clip (YouTube) widget ----
+//
+// Plays an embedded YouTube video on the board. Uses YouTube's
+// privacy-enhanced embed (youtube-nocookie.com), and rel=0 so any suggested
+// videos at the end come from the same channel rather than anything at all.
+// Stateful (mount/update) so the video isn't restarted by the board's
+// periodic refresh.
+
+const YOUTUBE_ID = /^[\w-]{11}$/;
+
+// "90", "1:30", "1:02:03" or "1m30s" -> seconds, or null if blank/unreadable.
+function videoParseTime(value) {
+  const text = String(value ?? "").trim().toLowerCase();
+  if (!text) return null;
+  if (/^\d+$/.test(text)) return parseInt(text, 10);
+  const colon = text.match(/^(?:(\d+):)?(\d{1,2}):(\d{1,2})$/);
+  if (colon) return (+(colon[1] || 0)) * 3600 + (+colon[2]) * 60 + (+colon[3]);
+  const hms = text.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+  if (hms && (hms[1] || hms[2] || hms[3])) return (+(hms[1] || 0)) * 3600 + (+(hms[2] || 0)) * 60 + (+(hms[3] || 0));
+  return null;
+}
+
+// Accepts a pasted YouTube address in any of its usual forms (watch?v=,
+// youtu.be/, /embed/, /shorts/, /live/) or a bare 11-character video ID.
+// Returns { id, start } (start in seconds from a ?t= in the link, or null).
+function youtubeParse(input) {
+  const text = String(input ?? "").trim();
+  if (!text) return null;
+  if (YOUTUBE_ID.test(text)) return { id: text, start: null };
+  let url;
+  try {
+    url = new URL(/^https?:\/\//i.test(text) ? text : `https://${text}`);
+  } catch (err) {
+    return null;
+  }
+  const host = url.hostname.replace(/^(www|m|music)\./, "");
+  let id = null;
+  if (host === "youtu.be") {
+    id = url.pathname.split("/")[1];
+  } else if (host === "youtube.com" || host === "youtube-nocookie.com") {
+    const parts = url.pathname.split("/").filter(Boolean);
+    if (url.pathname === "/watch") id = url.searchParams.get("v");
+    else if (["embed", "shorts", "live", "v"].includes(parts[0])) id = parts[1];
+  }
+  if (!id || !YOUTUBE_ID.test(id)) return null;
+  return { id, start: videoParseTime(url.searchParams.get("t") || url.searchParams.get("start")) };
+}
+
+function videoEmbedUrl(settings) {
+  const yt = youtubeParse(settings?.url);
+  if (!yt) return null;
+  const params = new URLSearchParams({ rel: "0", modestbranding: "1", playsinline: "1" });
+  const start = videoParseTime(settings.start) ?? yt.start;
+  const end = videoParseTime(settings.end);
+  if (start) params.set("start", String(start));
+  if (end) params.set("end", String(end));
+  if (settings.autoplay) {
+    // Browsers only allow automatic playback if the sound is off.
+    params.set("autoplay", "1");
+    params.set("mute", "1");
+  }
+  if (settings.loop) {
+    params.set("loop", "1");
+    params.set("playlist", yt.id); // YouTube only repeats a single video when it's also its own playlist
+  }
+  return `https://www.youtube-nocookie.com/embed/${yt.id}?${params}`;
+}
+
+WidgetTypes.video = {
+  label: "Video clip",
+  icon: HeaderIcons.play,
+
+  defaultSettings() {
+    return { url: "", start: "", end: "", autoplay: false, loop: false };
+  },
+
+  // Admin live preview only: a still of the video, not a playing player.
+  renderDisplay(settings) {
+    const yt = youtubeParse(settings?.url);
+    if (!yt) {
+      return `<div class="widget-body video-widget"><p class="video-note">Add a YouTube link in the admin page to show a video here.</p></div>`;
+    }
+    return `<div class="widget-body video-widget"><div class="video-box video-still">
+      <img src="https://i.ytimg.com/vi/${yt.id}/hqdefault.jpg" alt="">
+      <span class="video-play-badge">${HeaderIcons.play}</span>
+    </div></div>`;
+  },
+
+  renderAdminForm(settings) {
+    const s = { ...this.defaultSettings(), ...(settings || {}) };
+    return `
+      <div class="video-admin">
+        <label class="field">
+          <span>YouTube link</span>
+          <input type="text" data-field="url" value="${escapeHtml(s.url)}" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off">
+        </label>
+        <p class="video-check" data-role="videoCheck"></p>
+        <div class="row">
+          <label class="field" style="max-width:200px;">
+            <span>Start at (optional)</span>
+            <input type="text" data-field="start" value="${escapeHtml(s.start)}" placeholder="e.g. 0:30">
+          </label>
+          <label class="field" style="max-width:200px;">
+            <span>Stop at (optional)</span>
+            <input type="text" data-field="end" value="${escapeHtml(s.end)}" placeholder="e.g. 2:15">
+          </label>
+        </div>
+        <label class="video-option"><input type="checkbox" data-field="autoplay" ${s.autoplay ? "checked" : ""}> Start playing automatically (muted, as browsers require)</label>
+        <label class="video-option"><input type="checkbox" data-field="loop" ${s.loop ? "checked" : ""}> Repeat when it finishes</label>
+        <p class="hint">Paste any YouTube address. Without "Start playing automatically", the board shows the video ready to play: tap play on the board and it plays with sound. Start and stop times are minutes:seconds (e.g. <code>1:30</code>) or seconds. If you schedule the widget, the video stops when it disappears. Save &amp; publish for changes to reach the board.</p>
+      </div>
+    `;
+  },
+
+  readAdminForm(container) {
+    const get = (f) => container.querySelector(`[data-field="${f}"]`);
+    return {
+      url: (get("url")?.value || "").trim(),
+      start: (get("start")?.value || "").trim(),
+      end: (get("end")?.value || "").trim(),
+      autoplay: !!get("autoplay")?.checked,
+      loop: !!get("loop")?.checked,
+    };
+  },
+
+  // Live check as the link is typed: is it a YouTube link, and does YouTube
+  // say it can be embedded? (YouTube's oEmbed answers 200 with the title if
+  // so, 401 if the owner has switched embedding off, 404 if there's no such
+  // video.)
+  initAdminForm(container) {
+    const input = container.querySelector('[data-field="url"]');
+    const check = container.querySelector('[data-role="videoCheck"]');
+    const show = (text, cls) => { check.textContent = text; check.className = `video-check ${cls}`; };
+    let timer = null;
+    let latest = 0;
+
+    async function verify() {
+      const raw = input.value.trim();
+      const yt = youtubeParse(raw);
+      const ticket = ++latest;
+      if (!raw) return show("", "");
+      if (!yt) return show("That doesn't look like a YouTube link.", "bad");
+      show("Checking with YouTube…", "");
+      try {
+        const res = await fetch(`https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(`https://www.youtube.com/watch?v=${yt.id}`)}`);
+        if (ticket !== latest) return;
+        if (res.ok) show(`✓ ${(await res.json()).title}`, "ok");
+        else if (res.status === 401) show("YouTube won't allow this video to be shown on other sites. Try a different video.", "bad");
+        else if (res.status === 404) show("YouTube can't find that video. Check the link.", "bad");
+        else show("Couldn't check this video with YouTube just now.", "warn");
+      } catch (err) {
+        if (ticket === latest) show("Couldn't check this video with YouTube just now.", "warn");
+      }
+    }
+    input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(verify, 500); });
+    verify();
+  },
+
+  // The real player. Built once and left alone, so the board's 15-second
+  // refresh doesn't restart the video; update() only rebuilds it if the
+  // video or its options were actually changed.
+  mount(container, settings) {
+    container.className = "widget-body video-widget";
+    let shown = null;
+
+    function render(s) {
+      const url = videoEmbedUrl(s);
+      if (url === shown) return;
+      shown = url;
+      container.innerHTML = url
+        ? `<div class="video-box"><iframe src="${escapeHtml(url)}" title="Video" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe></div>`
+        : `<p class="video-note">Add a YouTube link in the admin page to show a video here.</p>`;
+    }
+    render(settings);
+
+    return {
+      update: render,
+      dispose() {
+        container.innerHTML = ""; // removes the iframe, which stops the video
+      },
+    };
   },
 };
 

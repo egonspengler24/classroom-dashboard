@@ -1,86 +1,86 @@
 {
-  "cycleAnchorDate": "2026-04-20",
+  "cycleAnchorDate": "2026-11-16",
   "cycleLengthWeeks": 3,
-  "notes": "cycleAnchorDate is a Monday that starts 'Week 1' of the printed menu. The board works out today's week by counting whole weeks since that date modulo cycleLengthWeeks, so the cycle repeats indefinitely in both directions -- it isn't limited to the Apr-Nov range the menu sheet happened to list. Desserts and the daily salad bar / fruit / jelly / milk note from the source sheet are intentionally left out here since the widget only shows Red/Green/Blue.",
+  "notes": "cycleAnchorDate is a Monday that starts 'Week 1' of the printed menu (this menu: autumn 2026 to spring 2027, 'Week 1 commencing 16th Nov'). The board works out today's week by counting whole weeks since that date modulo cycleLengthWeeks, so the cycle repeats indefinitely in both directions -- it isn't limited to the dates the menu sheet happened to list, which means a new menu needs a new anchor date and weeks. Desserts, the daily School Packed Lunch row (Tuna, Ham or Cheese, Tortilla Chips, Veg, Sausage Roll & Biscuit) and the 'salad bar / fruit / yoghurt / jelly / milk' note from the source sheet are intentionally left out since the widget only shows Red/Green/Blue.",
   "weeks": [
     {
       "monday": {
-        "red": "Southern Style Chicken Goujon Wrap, Paprika Potatoes, Veg/BBQ Beans",
-        "green": "Pasta Tubes, Tomato Sauce with Homemade Dough Balls",
+        "red": "BBQ Chicken with Paprika Potatoes & Vegetable Medley",
+        "green": "Tomato & Mascarpone Pasta with Homemade Herby Bread & Salad Selection",
         "blue": "Jacket Potato (choice of fillings)"
       },
       "tuesday": {
-        "red": "Mild Beef Chilli Nachos, Mixed Rice & Sweetcorn Medley",
-        "green": "Picnic Lunch: Sandwiches, Vegetarian Sausage Roll, Tortilla Chips",
+        "red": "Beef Pasta Bolognaise with Homemade Garlic Bread",
+        "green": "Salmon & Sweet Potato Fish Cake with Potato Wedges, Garden Peas & Sweetcorn",
         "blue": "Jacket Potato (choice of fillings)"
       },
       "wednesday": {
-        "red": "Sausages & Yorkshire Pudding, Mashed Potatoes, Veg & Gravy",
-        "green": "Tomato & Mascarpone Pasta with Homemade Herby Bread",
-        "blue": "Choice of Sandwiches with Tortilla Chips"
+        "red": "Pork Sausages, Yorkshire Pudding & Gravy with Mashed Potatoes & Seasonal Vegetables",
+        "green": "Pasta Twists & Tomato Sauce with Homemade Dough Balls & Salad Selection",
+        "blue": "Jacket Potato (choice of fillings)"
       },
       "thursday": {
-        "red": "Mild Chicken Curry, Mixed Rice & Naan Bread",
-        "green": "Homemade Cheese Flan with Baby Potatoes & Beans",
+        "red": "Homemade Chicken Tikka Curry with Mixed Rice & Naan Bread",
+        "green": "Cheese Pie with Vegetable Medley or Baked Beans",
         "blue": "Jacket Potato (choice of fillings)"
       },
       "friday": {
-        "red": "Fish Fingers with Chips, Peas or Beans",
-        "green": "Pizza Margherita with Chips & Peas",
-        "blue": "Choice of Sandwiches with Chips"
-      }
-    },
-    {
-      "monday": {
-        "red": "Vegetarian Sausage Roll, Herby Potatoes, Peas & Sweetcorn or Beans",
-        "green": "Tomato & Mascarpone Pasta with Homemade Herby Bread",
-        "blue": "Jacket Potato (choice of fillings)"
-      },
-      "tuesday": {
-        "red": "BBQ Pulled Pork Burrito with Vegetable Rice & Salad",
-        "green": "Mac 'N' Cheese with Homemade Crusty Bread & Garden Peas",
-        "blue": "Jacket Potato (choice of fillings)"
-      },
-      "wednesday": {
-        "red": "Roast Chicken with Roast Potatoes, Seasonal Vegetables & Gravy",
-        "green": "Jacket Potato (choice of fillings)",
-        "blue": "Choice of Sandwiches with Tortilla Chips"
-      },
-      "thursday": {
-        "red": "Beef & Pork Burger with Paprika Potatoes, Vegetable Sticks & Dips",
-        "green": "Pasta Spirals & Tomato Sauce with Homemade Dough Balls",
-        "blue": "Jacket Potato (choice of fillings)"
-      },
-      "friday": {
-        "red": "Crispy Battered Fish with Chips & Peas",
+        "red": "Golden Crumb Fish with Chips & Peas",
         "green": "Pizza Margherita with Chips & Sweetcorn",
         "blue": "Choice of Sandwiches with Chips"
       }
     },
     {
       "monday": {
-        "red": "Mild Piri Piri Chicken Pitta Pocket with Sunshine Rice & Peas",
-        "green": "Pasta Twists, Tomato Sauce with Homemade Dough Balls",
+        "red": "Vegetable Pizza Panini with Herby Potatoes, Garden Peas & Sweetcorn",
+        "green": "Pasta Spirals & Tomato Sauce with Homemade Dough Balls & Salad Selection",
         "blue": "Jacket Potato (choice of fillings)"
       },
       "tuesday": {
-        "red": "Salmon & Sweet Potato Fishcake with Paprika Potatoes & Mixed Veg",
-        "green": "Picnic Lunch: Sandwiches, Vegetarian Sausage Roll, Tortilla Chips",
+        "red": "Mild Fajita Style Chicken with Mexican Rice, Tortilla Wrap & Salad Selection",
+        "green": "Puff Pastry Cheese Whirl with Paprika Potatoes, Veg Medley or Beans",
         "blue": "Jacket Potato (choice of fillings)"
       },
       "wednesday": {
-        "red": "Honey Roast Gammon & Pineapple with Potatoes & Sweetcorn Medley",
-        "green": "Tomato & Mascarpone Pasta with Homemade Herby Bread",
-        "blue": "Choice of Sandwiches with Tortilla Chips"
+        "red": "Roast Gammon, Yorkshire Pudding & Gravy with Roast Potatoes & Seasonal Vegetables",
+        "green": "Tomato & Mascarpone Pasta with Homemade Herby Bread & Salad Selection",
+        "blue": "Jacket Potato (choice of fillings)"
       },
       "thursday": {
-        "red": "Chicken Tikka Curry with Mixed Rice & Naan Bread",
-        "green": "Puff Pastry Cheese Whirl with Paprika Potatoes & Beans",
+        "red": "Beef & Pork Burger in a Bun with Potato Wedges & Homemade Coleslaw",
+        "green": "Vegetable Curry with Mixed Rice & Naan Bread",
         "blue": "Jacket Potato (choice of fillings)"
       },
       "friday": {
-        "red": "Pork Hot Dog, Onions & Ketchup with Chips, Beans or Peas",
-        "green": "Pizza Margherita with Chips & Peas",
+        "red": "Crispy Battered Fish Fillet with Chips & Mushy Peas",
+        "green": "Pizza Margherita with Chips & Sweetcorn",
+        "blue": "Choice of Sandwiches with Chips"
+      }
+    },
+    {
+      "monday": {
+        "red": "Big Brunch: Pork Sausages, Omelette, Crispy Potatoes & Beans",
+        "green": "Tomato & Mascarpone Pasta with Homemade Herby Bread & Salad Selection",
+        "blue": "Jacket Potato (choice of fillings)"
+      },
+      "tuesday": {
+        "red": "Beef Mince with Yorkshire Pudding, Mashed Potatoes & Green Beans",
+        "green": "Vegetable Quesadilla with Rainbow Rice & Salad Selection",
+        "blue": "Jacket Potato (choice of fillings)"
+      },
+      "wednesday": {
+        "red": "Roast Chicken Dinner with Roast Potatoes, Stuffing, Veg & Gravy",
+        "green": "Pasta Tubes & Tomato Sauce with Homemade Dough Balls & Salad Selection",
+        "blue": "Jacket Potato (choice of fillings)"
+      },
+      "thursday": {
+        "red": "Chicken Curry with Mixed Rice & Naan Bread",
+        "green": "Vegetarian Sausage Roll with Paprika Potatoes, Veg or Beans",
+        "blue": "Jacket Potato (choice of fillings)"
+      },
+      "friday": {
+        "red": "Golden Crumb Fish with Chips & Peas",
+        "green": "Pizza Margherita with Chips & Sweetcorn",
         "blue": "Choice of Sandwiches with Chips"
       }
     }

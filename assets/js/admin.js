@@ -26,7 +26,7 @@
   // Shown at the top of the page and in save errors, so it's easy to tell
   // which copy of the page someone is actually running (an already-open tab
   // keeps running old code until it's reloaded). Bump when fixing something.
-  const ADMIN_VERSION = "2026-11-29.4";
+  const ADMIN_VERSION = "2026-12-02.1";
 
   // ---------- Login ----------
   const loginWrap = byId("loginWrap");
@@ -120,6 +120,8 @@
   const classNameInput = byId("classNameInput");
   const gridColumnsInput = byId("gridColumnsInput");
   const pollIntervalInput = byId("pollIntervalInput");
+  const textScaleInput = byId("textScaleInput");
+  const previewBoard = byId("previewBoard");
   const widgetListEl = byId("widgetList");
   const addWidgetType = byId("addWidgetType");
   const addWidgetBtn = byId("addWidgetBtn");
@@ -168,12 +170,13 @@
       updateTokenStatus();
     });
 
-    [classNameInput, gridColumnsInput, pollIntervalInput].forEach((el) => {
+    [classNameInput, gridColumnsInput, pollIntervalInput, textScaleInput].forEach((el) => {
       el.addEventListener("input", () => {
         if (!configState) return;
         configState.className = classNameInput.value;
         configState.gridColumns = parseInt(gridColumnsInput.value, 10) || 3;
         configState.pollIntervalSeconds = parseInt(pollIntervalInput.value, 10) || 45;
+        configState.textScale = parseFloat(textScaleInput.value) || 1;
         updatePreview();
       });
     });
@@ -261,6 +264,8 @@
       classNameInput.value = configState.className || "";
       gridColumnsInput.value = configState.gridColumns || 3;
       pollIntervalInput.value = configState.pollIntervalSeconds || 45;
+      textScaleInput.value = String(configState.textScale || 1);
+      if (!textScaleInput.value) textScaleInput.value = "1"; // a value that isn't one of the choices
       renderWidgetList();
       updatePreview();
       setStatus("Loaded current configuration.", "ok");
@@ -369,6 +374,8 @@
     previewClassName.textContent = configState.className || "Our Class";
     previewMain.style.setProperty("--grid-columns", configState.gridColumns || 3);
     previewMain.style.gridTemplateColumns = `repeat(${configState.gridColumns || 3}, 1fr)`;
+    // Same text scaling as the real board (screen width x "Text size").
+    previewBoard.style.setProperty("--ui-scale", String(+(Math.max(1, window.innerWidth / 1920) * (Number(configState.textScale) > 0 ? Number(configState.textScale) : 1)).toFixed(3)));
 
     const now = previewNow_();
     previewClock.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
@@ -391,6 +398,7 @@
         ${body}
       </section>`;
     }).join("");
+    if (typeof fitSotdText === "function") fitSotdText(previewMain);
   }
 
   function utf8ToBase64(str) {

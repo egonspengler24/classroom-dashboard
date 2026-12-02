@@ -69,7 +69,17 @@
         <span>Board refresh (seconds)</span>
         <input type="number" id="pollIntervalInput" min="10" max="600" value="45">
       </label>
+      <label class="field">
+        <span>Text size</span>
+        <select id="textScaleInput">
+          <option value="1">Normal (100%)</option>
+          <option value="1.25">Large (125%)</option>
+          <option value="1.5">Extra large (150%)</option>
+          <option value="2">Huge (200%)</option>
+        </select>
+      </label>
     </div>
+    <p class="hint">Text already grows with the screen. Use <strong>Text size</strong> if the board still looks small on a very large display. The Start of the Day panels always fill their space automatically.</p>
   </div>
 
   <div class="card">
