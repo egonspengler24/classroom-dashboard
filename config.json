@@ -52,6 +52,40 @@
         "end": ""
       },
       "settings": {}
+    },
+    {
+      "id": "dinner-menu-1796252063329",
+      "type": "dinner-menu",
+      "title": "What's for Lunch",
+      "enabled": true,
+      "colSpan": 1,
+      "rowSpan": 1,
+      "order": 8,
+      "schedule": {
+        "start": "",
+        "end": ""
+      },
+      "settings": {}
+    },
+    {
+      "id": "video-1796252098662",
+      "type": "video",
+      "title": "Video clip",
+      "enabled": true,
+      "colSpan": 1,
+      "rowSpan": 1,
+      "order": 9,
+      "schedule": {
+        "start": "",
+        "end": ""
+      },
+      "settings": {
+        "url": "https://www.youtube.com/watch?v=-01HdRxavoM",
+        "start": "",
+        "end": "",
+        "autoplay": false,
+        "loop": false
+      }
     }
   ]
 }
