@@ -26,7 +26,7 @@
   // Shown at the top of the page and in save errors, so it's easy to tell
   // which copy of the page someone is actually running (an already-open tab
   // keeps running old code until it's reloaded). Bump when fixing something.
-  const ADMIN_VERSION = "2026-12-02.1";
+  const ADMIN_VERSION = "2026-12-03.1";
 
   // ---------- Login ----------
   const loginWrap = byId("loginWrap");
@@ -470,12 +470,36 @@
     }
     if (!putRes.ok) {
       const errJson = await putRes.json().catch(() => ({}));
-      const detail = lookup.sha === undefined
+      // Only a rejection about the file's version gets the extra detail about
+      // what the lookup found; any other failure (a server error, a bad
+      // token) is reported as GitHub said it.
+      const aboutSha = /sha/i.test(errJson.message || "");
+      const detail = aboutSha && lookup.sha === undefined
         ? ` Looking up ${path} found no existing file (HTTP ${lookup.status}), but GitHub says one is there.`
         : "";
       throw fail((errJson.message || `HTTP ${putRes.status}`) + detail);
     }
     return putRes.json();
+  }
+
+  // Removes a file from the repo (used to tidy away pictures nothing refers to
+  // any more). A file that's already gone is not an error.
+  async function deleteRepoFile(path, message) {
+    const headers = githubHeaders();
+    const apiBase = `https://api.github.com/repos/${githubRepo()}/contents/${path}`;
+    const look = await fetch(`${apiBase}?ref=main&_=${Date.now()}`, { headers, cache: "no-store" });
+    if (look.status === 404) return;
+    if (!look.ok) throw new Error(`Couldn't check the file (HTTP ${look.status}).`);
+    const sha = (await look.json()).sha;
+    const res = await fetch(apiBase, {
+      method: "DELETE",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ message, sha, branch: "main" }),
+    });
+    if (!res.ok && res.status !== 404) {
+      const errJson = await res.json().catch(() => ({}));
+      throw new Error(errJson.message || `HTTP ${res.status}`);
+    }
   }
 
   // Last time a given path was actually changed, via the Commits API (the
@@ -518,6 +542,7 @@
     return {
       commitFile: commitFileToRepo,
       commitText: (path, text, message) => commitFileToRepo(path, utf8ToBase64(text), message),
+      deleteFile: deleteRepoFile,
       readText: readRepoText,
       getLastCommitDate: getFileLastCommitDate,
       imageUrl: (path) => `${path}?_=${Date.now()}`,

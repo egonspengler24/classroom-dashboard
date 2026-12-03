@@ -28,8 +28,8 @@
  *     builds interactivity into the already-inserted renderAdminForm()
  *     markup. Called once per widget instance after admin.js renders the
  *     widget list. `ctx` provides `commitFile(path, base64Content, message)`,
- *     `commitText(path, text, message)`, `readText(path)` (null if the file
- *     doesn't exist yet) and `getLastCommitDate(path)`, all backed by the
+ *     `commitText(path, text, message)`, `deleteFile(path, message)`, `readText(path)`
+ *     (null if the file doesn't exist yet) and `getLastCommitDate(path)`, all backed by the
  *     GitHub API using the admin's saved token, plus `imageUrl(path)` (a
  *     cache-busted URL for previewing a file already published to the repo). Such a widget's
  *     readAdminForm() typically just returns {}, since nothing it manages
@@ -633,12 +633,16 @@ WidgetTypes.countdown = {
 //   maths.md      "# Maths", then a dd.mm.yy line for each day with that day's
 //                 questions underneath. Markdown, but it pastes cleanly from Word.
 //   words.json    { "monday": "word, word, word", ... "thursday": "..." }
-//   picture.json  { topic, style, file, updatedAt } plus the image file it names
+//   pictures.json { days: { "2026-12-07": { file, caption, updatedAt } } } plus the images
+//                 in data/sotd/pictures/: one picture per school date, chosen in advance
+//   picture.json  the older single picture shown every day; still used until
+//                 pictures.json exists, so nothing disappears before the new setup is used
 
 const SOTD_DIR = "data/sotd";
 const SOTD_MATHS_PATH = `${SOTD_DIR}/maths.md`;
 const SOTD_WORDS_PATH = `${SOTD_DIR}/words.json`;
-const SOTD_PICTURE_PATH = `${SOTD_DIR}/picture.json`;
+const SOTD_PICTURES_PATH = `${SOTD_DIR}/pictures.json`;
+const SOTD_LEGACY_PICTURE_PATH = `${SOTD_DIR}/picture.json`;
 const SOTD_WORD_DAYS = ["monday", "tuesday", "wednesday", "thursday"]; // no Friday words
 const SOTD_WORDS_SHOWN = 3;
 const SOTD_STALE_MS = 2 * 60 * 1000; // re-check the data files at most this often
@@ -793,16 +797,42 @@ function sotdEnglishBody(entry, dayKey) {
     </ul>`;
 }
 
-function sotdPictureBody(entry) {
-  const placeholder = sotdPlaceholder(entry, "No Picture Challenge has been set yet.", "Couldn't load the Picture Challenge.");
-  if (placeholder) return placeholder;
-  const meta = entry.data || {};
-  const file = String(meta.file || "").replace(/[^\w.\-]/g, "");
-  if (!file) return `<p class="sotd-note">No Picture Challenge has been set yet.</p>`;
-  const topic = String(meta.topic || "").trim();
-  const shown = topic ? topic.charAt(0).toUpperCase() + topic.slice(1) : "";
-  return `<div class="sotd-picture"><img src="${SOTD_DIR}/${file}?v=${encodeURIComponent(meta.updatedAt || "")}" alt="${escapeHtml(shown)}" onerror="handleSotdPictureError(this)"></div>
+function sotdDateIso(date) {
+  return `${date.getFullYear()}-${sotdPad2(date.getMonth() + 1)}-${sotdPad2(date.getDate())}`;
+}
+
+// A file name from pictures.json, relative to data/sotd/: letters, digits,
+// . _ - and folders, never ".." -- so a bad entry can't point anywhere else.
+function sotdSafeFile(file) {
+  const f = String(file || "");
+  return /^[\w.\-]+(\/[\w.\-]+)*$/.test(f) && !f.includes("..") ? f : "";
+}
+
+function sotdPictureHtml(src, caption) {
+  const text = String(caption || "").trim();
+  const shown = text ? text.charAt(0).toUpperCase() + text.slice(1) : "";
+  return `<div class="sotd-picture"><img src="${src}" alt="${escapeHtml(shown)}" onerror="handleSotdPictureError(this)"></div>
     ${shown ? `<p class="sotd-draw">Draw: <strong>${escapeHtml(shown)}</strong></p>` : ""}`;
+}
+
+// Today's picture. pictures.json holds one picture per school date, chosen in
+// advance. Until it exists the older single picture (picture.json) is shown
+// every day, so nothing disappears before the new setup has been used.
+function sotdPictureBody(pictures, legacy, now) {
+  if (pictures.data !== undefined) {
+    const day = pictures.data?.days?.[sotdDateIso(now)];
+    const file = sotdSafeFile(day?.file);
+    if (!file) return `<p class="sotd-note">No Picture Challenge today.</p>`;
+    return sotdPictureHtml(`${SOTD_DIR}/${file}?v=${encodeURIComponent(day.updatedAt || "")}`, day.caption);
+  }
+  if (pictures.missing) {
+    const placeholder = sotdPlaceholder(legacy, "No Picture Challenge has been set yet.", "Couldn't load the Picture Challenge.");
+    if (placeholder) return placeholder;
+    const file = sotdSafeFile(legacy.data?.file);
+    if (!file) return `<p class="sotd-note">No Picture Challenge has been set yet.</p>`;
+    return sotdPictureHtml(`${SOTD_DIR}/${file}?v=${encodeURIComponent(legacy.data.updatedAt || "")}`, legacy.data.topic);
+  }
+  return sotdPlaceholder(pictures, "", "Couldn't load the Picture Challenge.");
 }
 
 // Makes the Maths and English text as large as will fit its panel, whatever
@@ -868,53 +898,69 @@ function readFileAsBase64(file) {
   });
 }
 
-// Picture Challenge generation. Runs in the admin's browser using the free
-// Pollinations.ai service (no account or key; only the prompt text below is
-// sent). It allows one picture per 45 seconds per IP and answers 402 with a
-// "Retry after Ns" hint when that's exceeded, so we wait and try again.
-function sotdPicturePrompt(topic, style) {
-  const look = style === "lines"
-    ? "simple black and white line drawing, thick clean outlines, no shading, colouring-book style"
-    : "simple bold colourful cartoon illustration, flat colours, thick outlines";
-  return `${look} showing ${topic} with a few of the things you would expect to see, plain white background, no text, no words, no letters, friendly and suitable for primary school children to copy`;
+// Gets a chosen, pasted or dragged-in picture ready for the board: scaled down
+// (a phone photo can be many megabytes, which would be a slow download on the
+// smart board and a bulky file to keep) and saved as PNG if that stays small,
+// which keeps drawings crisp, or as JPEG otherwise. Transparent areas become
+// white. Returns { blob, ext }.
+async function sotdPrepareImage(file) {
+  if (!file || !String(file.type).startsWith("image/")) throw new Error("that isn't a picture file.");
+  if (file.size > 40 * 1024 * 1024) throw new Error("that picture is too large (over 40 MB).");
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    try {
+      await img.decode();
+    } catch (err) {
+      throw new Error("this browser couldn't read that picture. Try saving it as a JPEG or PNG first.");
+    }
+    if (!img.naturalWidth || !img.naturalHeight) throw new Error("that picture has no size, so it can't be shown.");
+
+    const maxSide = 1600;
+    const scale = Math.min(1, maxSide / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const g = canvas.getContext("2d");
+    g.fillStyle = "#fff";
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+    const toBlob = (type, quality) => new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+    let blob = null;
+    if (file.type !== "image/jpeg") {
+      blob = await toBlob("image/png");
+      if (blob && blob.size > 600 * 1024) blob = null; // too heavy for a PNG: use a JPEG
+    }
+    if (!blob) blob = await toBlob("image/jpeg", 0.88);
+    if (!blob) throw new Error("this browser couldn't prepare that picture.");
+    return { blob, ext: blob.type === "image/png" ? "png" : "jpg" };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
 }
 
-async function sotdGenerateImage(topic, style, onStatus) {
-  const prompt = sotdPicturePrompt(topic, style);
-  const seed = Math.floor(Math.random() * 1000000);
-  const url = `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt)}?width=768&height=768&seed=${seed}&nologo=true`;
-  for (let attempt = 0; attempt < 6; attempt++) {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 90000);
-    let res;
-    let blob;
-    try {
-      res = await fetch(url, { signal: ctrl.signal });
-      blob = await res.blob();
-    } catch (err) {
-      throw new Error(err.name === "AbortError"
-        ? "the picture service took too long. Please try again."
-        : "couldn't reach the picture service. Check the internet connection and try again.");
-    } finally {
-      clearTimeout(timer);
-    }
-    if (blob.type.startsWith("image/")) return blob;
-    if (res.status === 402 || res.status === 429 || res.status === 503) {
-      // 402/429: over the free limit. 503: the service is briefly overloaded.
-      // Either way, wait as long as it asks (or a few seconds) and try again.
-      const hint = (await blob.text()).match(/retry after (\d+)s/i);
-      const reason = res.status === 503
-        ? "The picture service is busy"
-        : "The free picture service makes one picture every 45 seconds";
-      for (let s = (hint ? +hint[1] : 6) + 1; s > 0; s--) {
-        onStatus(`${reason}. Trying again in ${s}s…`);
-        await new Promise((r) => setTimeout(r, 1000));
-      }
-      continue;
-    }
-    throw new Error(`the picture service replied with an error (${res.status}). Please try again.`);
+// A picture dropped from another web page arrives as an address rather than a
+// file, so fetch it. Some sites don't allow that; the error says what to do.
+async function sotdFileFromDrop(dt) {
+  const direct = [...(dt.files || [])].find((f) => String(f.type).startsWith("image/"));
+  if (direct) return direct;
+  let url = (dt.getData("text/uri-list") || "").split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("#")) || "";
+  if (!url) {
+    const m = (dt.getData("text/html") || "").match(/<img[^>]+src=["']([^"']+)["']/i);
+    if (m) url = m[1];
   }
-  throw new Error("the picture service is busy. Please try again in a minute.");
+  if (!/^(https?|data):/i.test(url)) return null;
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error("bad reply");
+    const blob = await res.blob();
+    if (!String(blob.type).startsWith("image/")) return null;
+    return new File([blob], "dragged-picture", { type: blob.type });
+  } catch (err) {
+    throw new Error("That website doesn't let its picture be copied across. Right-click the picture and choose Copy image, then click this day and paste (Ctrl+V), or save it and use Choose picture.");
+  }
 }
 
 WidgetTypes["start-of-day"] = {
@@ -933,7 +979,9 @@ WidgetTypes["start-of-day"] = {
     }
     const maths = sotdMathsBody(sotdLoad(SOTD_MATHS_PATH, "text"), now);
     const english = sotdEnglishBody(sotdLoad(SOTD_WORDS_PATH, "json"), dayKey);
-    const picture = sotdPictureBody(sotdLoad(SOTD_PICTURE_PATH, "json"));
+    const pictures = sotdLoad(SOTD_PICTURES_PATH, "json");
+    const legacy = pictures.missing ? sotdLoad(SOTD_LEGACY_PICTURE_PATH, "json") : null;
+    const picture = sotdPictureBody(pictures, legacy, now);
     return `<div class="widget-body sotd-widget"><div class="sotd-panels">
       ${sotdPanel("maths", "Maths", SotdIcons.maths, maths)}
       ${sotdPanel("english", "English", SotdIcons.english, english)}
@@ -976,32 +1024,20 @@ WidgetTypes["start-of-day"] = {
           </div>
         </section>
 
-        <section class="sotd-admin-section">
+        <section class="sotd-admin-section" data-role="picSection">
           <h4 class="sotd-admin-h"><span class="sotd-admin-badge picture">${SotdIcons.picture}</span>Pictures</h4>
-          <p class="hint">Type a topic and a picture to draw will be created. Check it, and click <em>Use this picture</em> to put it on the board. It's made by the free Pollinations.ai service, which is only sent the topic words.</p>
-          <div class="row">
-            <label class="field"><span>Topic</span><input type="text" data-role="picTopic" maxlength="80" placeholder="e.g. Volcanoes" autocomplete="off"></label>
-            <label class="field" style="max-width:240px;"><span>Style</span>
-              <select data-role="picStyle">
-                <option value="colour">Colourful cartoon</option>
-                <option value="lines">Black &amp; white line drawing</option>
-              </select>
-            </label>
+          <p class="hint">Choose a picture for each school day, in advance if you like, using the arrows to move between weeks. A day with no picture shows &ldquo;No Picture Challenge today&rdquo;. To add one: <strong>Choose picture&hellip;</strong>, or <strong>drag</strong> a picture onto the day (from your computer or straight from another web page), or copy an image (right-click &rarr; Copy image), <strong>click the day</strong> and press Ctrl+V (Cmd+V on a Mac). Each is saved straight away and shrunk automatically so it loads quickly. The caption, if you add one, shows as &ldquo;Draw: &hellip;&rdquo;. Please only use pictures you're allowed to use in school. Pictures more than 12 weeks old are tidied away automatically.</p>
+          <div class="pic-week-nav">
+            <button type="button" class="btn-secondary btn-small" data-role="picPrev">&larr; Previous week</button>
+            <strong data-role="picWeekLabel"></strong>
+            <button type="button" class="btn-secondary btn-small" data-role="picNext">Next week &rarr;</button>
+            <button type="button" class="btn-secondary btn-small" data-role="picThis">This week</button>
+            <button type="button" class="btn-secondary btn-small" data-role="picWhole" title="Pick up to five pictures; they fill Monday to Friday in file-name order">Choose a whole week&hellip;</button>
           </div>
-          <div class="sotd-actions" style="margin:0 0 10px;">
-            <button type="button" class="btn-secondary btn-small" data-role="picGenerate">Create picture</button>
-          </div>
-          <div class="sotd-pic-wrap">
-            <div class="sotd-pic-box" data-role="picPreview"><p class="sotd-form-status">No picture yet</p></div>
-            <div class="sotd-pic-side">
-              <p class="sotd-check" data-role="picStatus"></p>
-              <div class="sotd-actions">
-                <button type="button" class="btn-primary btn-small" data-role="picUse" disabled>Use this picture</button>
-                <button type="button" class="btn-secondary btn-small" data-role="picAnother" disabled>Try another</button>
-              </div>
-              <div class="sotd-current" data-role="picCurrent"></div>
-            </div>
-          </div>
+          <div class="pic-days" data-role="picDays"><p class="sotd-form-status">Loading&hellip;</p></div>
+          <p class="sotd-check" data-role="picStatus"></p>
+          <div data-role="picLegacy"></div>
+        </section>
         </section>
       </div>
     `;
@@ -1116,82 +1152,263 @@ WidgetTypes["start-of-day"] = {
       showSaved(wordsSaved, await ctx.getLastCommitDate(SOTD_WORDS_PATH));
     })();
 
-    // ---- Pictures ----
-    const picTopic = $('[data-role="picTopic"]');
-    const picStyle = $('[data-role="picStyle"]');
-    const picGenerate = $('[data-role="picGenerate"]');
-    const picPreview = $('[data-role="picPreview"]');
+    // ---- Pictures: one per school date, chosen in advance ----
+    const picSection = $('[data-role="picSection"]');
+    const picDaysEl = $('[data-role="picDays"]');
+    const picWeekLabel = $('[data-role="picWeekLabel"]');
     const picStatus = $('[data-role="picStatus"]');
-    const picUse = $('[data-role="picUse"]');
-    const picAnother = $('[data-role="picAnother"]');
-    const picCurrent = $('[data-role="picCurrent"]');
-    let candidate = null; // { blob, url, topic, style }
+    const picLegacy = $('[data-role="picLegacy"]');
+    const PIC_KEEP_DAYS = 84; // pictures older than this are tidied away automatically
 
-    const setPicStatus = (text, cls) => { picStatus.textContent = text; picStatus.className = `sotd-check ${cls || ""}`; };
-    const setBusy = (busy) => {
-      picGenerate.disabled = busy;
-      picUse.disabled = busy || !candidate;
-      picAnother.disabled = busy || !candidate;
+    const pad = (n) => String(n).padStart(2, "0");
+    const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const mondayOf = (d) => {
+      const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+      return x;
     };
 
-    async function generate() {
-      const topic = picTopic.value.trim();
-      if (!topic) return setPicStatus("Type a topic first, e.g. Volcanoes.", "warn");
-      setBusy(true);
-      setPicStatus("Drawing your picture… this can take up to a minute.", "");
-      try {
-        const blob = await sotdGenerateImage(topic, picStyle.value, (msg) => setPicStatus(msg, ""));
-        if (candidate) URL.revokeObjectURL(candidate.url);
-        candidate = { blob, url: URL.createObjectURL(blob), topic, style: picStyle.value };
-        picPreview.innerHTML = `<img src="${candidate.url}" alt="">`;
-        setPicStatus("Happy with it? Click “Use this picture” to put it on the board, or “Try another”.", "ok");
-      } catch (err) {
-        setPicStatus(`Couldn't make a picture: ${err.message}`, "bad");
-      } finally {
-        setBusy(false);
+    let weekStart = mondayOf(dashboardNow());
+    let pictures = { days: {} }; // last known contents of pictures.json
+    let legacyMeta = null; // the older single picture, while that's still what the board shows
+    const localPreviews = {}; // date -> blob URL of a picture just saved, shown before the site has republished
+    let queue = Promise.resolve();
+    // Saves touch one shared file (pictures.json), so run them one at a time.
+    const enqueue = (job) => {
+      const run = queue.then(job);
+      queue = run.catch(() => {});
+      return run;
+    };
+
+    const setPicStatus = (text, cls) => { picStatus.textContent = text; picStatus.className = `sotd-check ${cls || ""}`; };
+    const cardOf = (el) => (el && el.closest ? el.closest(".pic-day") : null);
+    const say = (card, text, cls) => {
+      const s = card && card.querySelector("[data-state]");
+      if (s) { s.textContent = text; s.className = `pic-state ${cls || ""}`; }
+    };
+
+    function weekDates() {
+      return DAYS.map((_, i) => { const d = new Date(weekStart); d.setDate(d.getDate() + i); return d; });
+    }
+
+    function renderWeek() {
+      const today = isoDate(dashboardNow());
+      const dates = weekDates();
+      picWeekLabel.textContent = `Week of Monday ${dates[0].toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`;
+      picDaysEl.innerHTML = dates.map((d, i) => {
+        const key = isoDate(d);
+        const entry = pictures.days[key];
+        const file = sotdSafeFile(entry && entry.file);
+        const src = localPreviews[key] || (file ? ctx.imageUrl(`${SOTD_DIR}/${file}`) : "");
+        const isToday = key === today;
+        return `<div class="pic-day${isToday ? " is-today" : ""}" tabindex="0" data-date="${key}">
+          <div class="pic-day-head">
+            <strong>${DAY_LABELS[DAYS[i]]}</strong>
+            <span>${escapeHtml(d.toLocaleDateString("en-GB", { day: "numeric", month: "short" }))}${isToday ? ' <em class="pic-today">Today</em>' : ""}</span>
+          </div>
+          <div class="pic-thumb">${src ? `<img src="${src}" alt="">` : `<p class="sotd-form-status">No picture</p>`}</div>
+          <input type="text" class="pic-caption" placeholder="Caption (optional)" maxlength="80" value="${escapeHtml((entry && entry.caption) || "")}" ${file ? "" : "disabled"}>
+          <div class="pic-actions">
+            <button type="button" class="btn-secondary btn-small" data-act="choose">${file ? "Replace&hellip;" : "Choose picture&hellip;"}</button>
+            ${file ? `<button type="button" class="btn-danger btn-small" data-act="remove">Remove</button>` : ""}
+          </div>
+          <span class="pic-state" data-state></span>
+        </div>`;
+      }).join("");
+    }
+
+    // Reads pictures.json fresh, applies one change, and writes it back, so a
+    // save never starts from a stale copy. Also tidies away pictures older than
+    // PIC_KEEP_DAYS, and deletes any picture file that nothing refers to any
+    // more (only ones this tool created, in data/sotd/pictures/), whichever
+    // kind of save caused it.
+    async function updatePictures(mutator) {
+      const text = await ctx.readText(SOTD_PICTURES_PATH);
+      let data = {};
+      if (text) {
+        try { data = JSON.parse(text) || {}; }
+        catch (err) { throw new Error("pictures.json couldn't be read, so nothing was changed."); }
+      }
+      if (!data.days || typeof data.days !== "object") data.days = {};
+      const before = new Set(Object.values(data.days).map((d) => d && d.file));
+      mutator(data);
+      const cutoff = isoDate(new Date(Date.now() - PIC_KEEP_DAYS * 86400000));
+      Object.keys(data.days).forEach((k) => { if (/^\d{4}-\d{2}-\d{2}$/.test(k) && k < cutoff) delete data.days[k]; });
+      await ctx.commitText(SOTD_PICTURES_PATH, JSON.stringify(data, null, 2) + "\n", "Update Start of the Day pictures");
+      const after = new Set(Object.values(data.days).map((d) => d && d.file));
+      const orphans = [...before].filter((f) => f && !after.has(f) && /^pictures\/\d{4}-\d{2}-\d{2}\.(png|jpg)$/.test(f));
+      pictures = data;
+      legacyMeta = null; // pictures.json exists now, so the board uses it
+      renderLegacy();
+      await deleteOrphans(orphans);
+      return data;
+    }
+
+    async function deleteOrphans(orphans) {
+      for (const f of orphans) {
+        try { await ctx.deleteFile(`${SOTD_DIR}/${f}`, "Remove a Start of the Day picture that is no longer used"); }
+        catch (err) { /* harmless: just an unused file left behind */ }
       }
     }
-    picGenerate.addEventListener("click", generate);
-    picAnother.addEventListener("click", generate);
 
-    function showCurrent(meta, previewUrl, iso) {
-      const s = sotdSavedText(iso);
-      const src = previewUrl || ctx.imageUrl(`${SOTD_DIR}/${String(meta.file || "").replace(/[^\w.\-]/g, "")}`);
-      picCurrent.innerHTML = `<img src="${src}" alt=""><span>On the board now: <strong>${escapeHtml(meta.topic || "")}</strong><br>${escapeHtml(s.text)}</span>`;
+    async function setPicture(dateKey, file) {
+      const card = picDaysEl.querySelector(`[data-date="${dateKey}"]`);
+      try {
+        say(card, "Preparing…", "aging");
+        const { blob, ext } = await sotdPrepareImage(file);
+        const previewUrl = URL.createObjectURL(blob);
+        const thumb = card && card.querySelector(".pic-thumb");
+        if (thumb) thumb.innerHTML = `<img src="${previewUrl}" alt="">`; // show it straight away
+        say(card, "Saving…", "aging");
+        const caption = card ? card.querySelector(".pic-caption").value.trim() : "";
+        await enqueue(async () => {
+          const fileName = `pictures/${dateKey}.${ext}`;
+          await ctx.commitFile(`${SOTD_DIR}/${fileName}`, await readFileAsBase64(blob), `Update Start of the Day picture for ${dateKey}`);
+          await updatePictures((data) => {
+            const previous = data.days[dateKey];
+            data.days[dateKey] = { file: fileName, caption: caption || (previous && previous.caption) || "", updatedAt: new Date().toISOString() };
+          });
+        });
+        localPreviews[dateKey] = previewUrl;
+        renderWeek();
+        say(picDaysEl.querySelector(`[data-date="${dateKey}"]`), "Saved just now", "fresh");
+      } catch (err) {
+        renderWeek();
+        say(picDaysEl.querySelector(`[data-date="${dateKey}"]`), `Couldn't save: ${err.message}`, "stale");
+      }
     }
 
-    picUse.addEventListener("click", async () => {
-      if (!candidate) return;
-      setBusy(true);
-      setPicStatus("Saving the picture…", "");
+    async function removePicture(dateKey) {
+      const card = picDaysEl.querySelector(`[data-date="${dateKey}"]`);
+      say(card, "Removing…", "aging");
       try {
-        const file = candidate.blob.type.includes("png") ? "picture.png" : "picture.jpg";
-        await ctx.commitFile(`${SOTD_DIR}/${file}`, await readFileAsBase64(candidate.blob), `Update Start of the Day picture: ${candidate.topic}`);
-        const meta = { topic: candidate.topic, style: candidate.style, file, updatedAt: new Date().toISOString() };
-        await ctx.commitText(SOTD_PICTURE_PATH, JSON.stringify(meta, null, 2) + "\n", `Update Start of the Day picture topic: ${candidate.topic}`);
-        showCurrent(meta, candidate.url, meta.updatedAt);
-        setPicStatus("Saved! It will show on the board within a minute or two.", "ok");
+        await enqueue(() => updatePictures((data) => { delete data.days[dateKey]; }));
+        delete localPreviews[dateKey];
+        renderWeek();
+        say(picDaysEl.querySelector(`[data-date="${dateKey}"]`), "Removed", "aging");
       } catch (err) {
-        setPicStatus(`Save failed: ${err.message}`, "bad");
-      } finally {
-        setBusy(false);
+        say(card, `Couldn't remove: ${err.message}`, "stale");
+      }
+    }
+
+    async function saveCaption(dateKey, caption) {
+      const card = picDaysEl.querySelector(`[data-date="${dateKey}"]`);
+      say(card, "Saving…", "aging");
+      try {
+        await enqueue(() => updatePictures((data) => { if (data.days[dateKey]) data.days[dateKey].caption = caption; }));
+        say(card, "Caption saved", "fresh");
+      } catch (err) {
+        say(card, `Couldn't save: ${err.message}`, "stale");
+      }
+    }
+
+    function renderLegacy() {
+      if (!legacyMeta) { picLegacy.innerHTML = ""; return; }
+      const file = sotdSafeFile(legacyMeta.file);
+      picLegacy.innerHTML = `<div class="pic-legacy">
+        ${file ? `<img src="${ctx.imageUrl(`${SOTD_DIR}/${file}`)}" alt="">` : ""}
+        <div>
+          <strong>The board is currently showing one picture every day:</strong> ${escapeHtml(legacyMeta.topic || "")}.<br>
+          That's the earlier single-picture setting. As soon as you save a picture for any day above, the board switches to the days you choose.
+          <button type="button" class="btn-secondary btn-small" data-role="picLegacyUse">Use this picture on every day of the week shown</button>
+        </div>
+      </div>`;
+    }
+
+    // ---- wiring ----
+    picDaysEl.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-act]");
+      if (!btn) return;
+      const key = cardOf(btn).dataset.date;
+      if (btn.dataset.act === "remove") return removePicture(key);
+      const picker = document.createElement("input");
+      picker.type = "file";
+      picker.accept = "image/*";
+      picker.onchange = () => { if (picker.files[0]) setPicture(key, picker.files[0]); };
+      picker.click();
+    });
+    picDaysEl.addEventListener("change", (e) => {
+      if (e.target.classList && e.target.classList.contains("pic-caption")) saveCaption(cardOf(e.target).dataset.date, e.target.value.trim());
+    });
+    ["dragenter", "dragover"].forEach((evt) => picDaysEl.addEventListener(evt, (e) => {
+      const card = cardOf(e.target);
+      if (!card) return;
+      e.preventDefault();
+      card.classList.add("drag-over");
+    }));
+    picDaysEl.addEventListener("dragleave", (e) => { const card = cardOf(e.target); if (card) card.classList.remove("drag-over"); });
+    picDaysEl.addEventListener("drop", async (e) => {
+      const card = cardOf(e.target);
+      if (!card) return;
+      e.preventDefault();
+      card.classList.remove("drag-over");
+      try {
+        const file = await sotdFileFromDrop(e.dataTransfer);
+        if (!file) return say(card, "That doesn't look like a picture.", "stale");
+        setPicture(card.dataset.date, file);
+      } catch (err) {
+        say(card, err.message, "stale");
+      }
+    });
+    // Ctrl+V / Cmd+V: pastes a copied image into the day that was clicked
+    // (or whose caption box is active). Ordinary text pastes are left alone.
+    picSection.addEventListener("paste", (e) => {
+      const images = [...((e.clipboardData && e.clipboardData.files) || [])].filter((f) => String(f.type).startsWith("image/"));
+      if (!images.length) return;
+      const card = cardOf(e.target);
+      e.preventDefault();
+      if (!card) return setPicStatus("Click a day first, then paste.", "warn");
+      setPicStatus("", "");
+      setPicture(card.dataset.date, images[0]);
+    });
+
+    $('[data-role="picPrev"]').addEventListener("click", () => { weekStart.setDate(weekStart.getDate() - 7); renderWeek(); });
+    $('[data-role="picNext"]').addEventListener("click", () => { weekStart.setDate(weekStart.getDate() + 7); renderWeek(); });
+    $('[data-role="picThis"]').addEventListener("click", () => { weekStart = mondayOf(dashboardNow()); renderWeek(); });
+    $('[data-role="picWhole"]').addEventListener("click", () => {
+      const picker = document.createElement("input");
+      picker.type = "file";
+      picker.accept = "image/*";
+      picker.multiple = true;
+      picker.onchange = async () => {
+        const files = [...picker.files].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+        if (files.length > 5) setPicStatus("Only the first five pictures were used: they fill Monday to Friday.", "warn");
+        const dates = weekDates();
+        for (let i = 0; i < Math.min(5, files.length); i++) await setPicture(isoDate(dates[i]), files[i]);
+      };
+      picker.click();
+    });
+    picLegacy.addEventListener("click", async (e) => {
+      if (!e.target.closest('[data-role="picLegacyUse"]') || !legacyMeta) return;
+      const meta = legacyMeta;
+      const keys = weekDates().map(isoDate);
+      setPicStatus("Saving…", "");
+      try {
+        await enqueue(() => updatePictures((data) => {
+          keys.forEach((k) => { data.days[k] = { file: sotdSafeFile(meta.file), caption: meta.topic || "", updatedAt: meta.updatedAt || new Date().toISOString() }; });
+        }));
+        renderWeek();
+        setPicStatus("Saved. Every day of this week now shows that picture; change any day to something else.", "ok");
+      } catch (err) {
+        setPicStatus(`Couldn't save: ${err.message}`, "bad");
       }
     });
 
     (async () => {
       try {
-        const text = await ctx.readText(SOTD_PICTURE_PATH);
-        if (!text) {
-          picCurrent.textContent = "No picture is on the board yet.";
-          return;
+        const text = await ctx.readText(SOTD_PICTURES_PATH);
+        if (text) {
+          const parsed = JSON.parse(text);
+          pictures = { ...parsed, days: parsed.days || {} };
+        } else {
+          const older = await ctx.readText(SOTD_LEGACY_PICTURE_PATH);
+          if (older) legacyMeta = JSON.parse(older);
         }
-        const meta = JSON.parse(text);
-        picTopic.value = meta.topic || "";
-        if (meta.style) picStyle.value = meta.style;
-        showCurrent(meta, null, meta.updatedAt);
       } catch (err) {
-        picCurrent.textContent = `Couldn't load the current picture: ${err.message}`;
+        setPicStatus(`Couldn't load the pictures: ${err.message}`, "bad");
       }
+      renderWeek();
+      renderLegacy();
     })();
   },
 };
