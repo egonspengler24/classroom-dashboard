@@ -161,6 +161,13 @@
   }
 
   function start() {
+    // Redraw as soon as a widget's data arrives (see notifyDashboardData in
+    // widgets.js), instead of showing "Loading..." until the next 15s refresh.
+    let dataTimer = null;
+    window.addEventListener("dashboard:data", () => {
+      clearTimeout(dataTimer);
+      dataTimer = setTimeout(() => { if (currentConfig) renderBoard(currentConfig); }, 200);
+    });
     let resizeTimer = null;
     window.addEventListener("resize", () => {
       clearTimeout(resizeTimer);

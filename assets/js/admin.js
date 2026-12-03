@@ -26,7 +26,7 @@
   // Shown at the top of the page and in save errors, so it's easy to tell
   // which copy of the page someone is actually running (an already-open tab
   // keeps running old code until it's reloaded). Bump when fixing something.
-  const ADMIN_VERSION = "2026-12-03.1";
+  const ADMIN_VERSION = "2026-12-03.2";
 
   // ---------- Login ----------
   const loginWrap = byId("loginWrap");
@@ -179,6 +179,12 @@
         configState.textScale = parseFloat(textScaleInput.value) || 1;
         updatePreview();
       });
+    });
+
+    let previewDataTimer = null;
+    window.addEventListener("dashboard:data", () => {
+      clearTimeout(previewDataTimer);
+      previewDataTimer = setTimeout(updatePreview, 200);
     });
 
     widgetListEl.addEventListener("input", handleWidgetListChange);

@@ -76,6 +76,13 @@ function isPreviewingTime() {
   return TimeTravel.active;
 }
 
+// Tells the board that some widget's data has just arrived, so it can redraw
+// straight away instead of showing "Loading..." until its next periodic
+// refresh. (The board listens for this; if it doesn't, nothing is lost.)
+function notifyDashboardData() {
+  if (typeof window !== "undefined" && window.dispatchEvent) window.dispatchEvent(new Event("dashboard:data"));
+}
+
 function formatPreviewTime(date) {
   return date.toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 }
@@ -165,9 +172,11 @@ function fetchWeatherIfNeeded(lat, lon) {
     })
     .then((json) => {
       WEATHER_CACHE[key] = { data: json, fetchedAt: Date.now(), inFlight: false };
+      notifyDashboardData();
     })
     .catch((err) => {
       WEATHER_CACHE[key] = { error: String(err), fetchedAt: Date.now(), inFlight: false };
+      notifyDashboardData();
     });
 }
 
@@ -319,9 +328,11 @@ function fetchLunchMenuIfNeeded() {
     })
     .then((data) => {
       LUNCH_MENU_CACHE = { data, fetchedAt: Date.now(), inFlight: false };
+      notifyDashboardData();
     })
     .catch((err) => {
       LUNCH_MENU_CACHE = { error: String(err), fetchedAt: Date.now(), inFlight: false };
+      notifyDashboardData();
     });
 }
 
@@ -421,9 +432,11 @@ function fetchWordListIfNeeded() {
     })
     .then((data) => {
       WORD_LIST_CACHE = { data, fetchedAt: Date.now(), inFlight: false };
+      notifyDashboardData();
     })
     .catch((err) => {
       WORD_LIST_CACHE = { error: String(err), fetchedAt: Date.now(), inFlight: false };
+      notifyDashboardData();
     });
 }
 
@@ -676,10 +689,12 @@ function sotdLoad(path, kind) {
     })
     .then((result) => {
       SOTD_CACHE[path] = { ...result, fetchedAt: Date.now(), inFlight: false };
+      notifyDashboardData();
     })
     .catch((err) => {
       // Keep showing any data we already had; just note the failure.
       SOTD_CACHE[path] = { ...(SOTD_CACHE[path] || {}), error: String(err), fetchedAt: Date.now(), inFlight: false };
+      notifyDashboardData();
     });
   return pending;
 }
@@ -980,7 +995,9 @@ WidgetTypes["start-of-day"] = {
     const maths = sotdMathsBody(sotdLoad(SOTD_MATHS_PATH, "text"), now);
     const english = sotdEnglishBody(sotdLoad(SOTD_WORDS_PATH, "json"), dayKey);
     const pictures = sotdLoad(SOTD_PICTURES_PATH, "json");
-    const legacy = pictures.missing ? sotdLoad(SOTD_LEGACY_PICTURE_PATH, "json") : null;
+    // Looked up alongside pictures.json (not after it) so the older picture
+    // appears at once if the new file doesn't exist yet.
+    const legacy = pictures.data === undefined ? sotdLoad(SOTD_LEGACY_PICTURE_PATH, "json") : null;
     const picture = sotdPictureBody(pictures, legacy, now);
     return `<div class="widget-body sotd-widget"><div class="sotd-panels">
       ${sotdPanel("maths", "Maths", SotdIcons.maths, maths)}
