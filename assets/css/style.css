@@ -169,15 +169,27 @@ html, body {
   justify-content: center;
   gap: clamp(calc(10px * var(--ui-scale, 1)), 2vh, calc(22px * var(--ui-scale, 1)));
   text-align: center;
+  /* The timer and buttons shrink to fit the card (cq units), so a short
+     1 x 1 card never cuts off the bottom. Older browsers ignore the cq
+     lines and keep the sizes above. */
+  container-type: size;
+  overflow: hidden;
 }
 .countdown-display {
   font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
   font-size: clamp(calc(40px * var(--ui-scale, 1)), 8vw, calc(110px * var(--ui-scale, 1)));
+  font-size: min(calc(110px * var(--ui-scale, 1)), 8vw, 58cqh, 27cqw);
   font-weight: 800;
   font-variant-numeric: tabular-nums;
   color: var(--header-bg);
   letter-spacing: 0.02em;
   line-height: 1;
+}
+@supports (container-type: size) {
+  /* cq units on the container itself would measure the wrong box, so the
+     space between timer and buttons goes on the buttons instead. */
+  .countdown-widget { gap: 0; }
+  .countdown-presets { margin-top: min(clamp(calc(10px * var(--ui-scale, 1)), 2vh, calc(22px * var(--ui-scale, 1))), 5cqh); }
 }
 .countdown-widget.countdown-done .countdown-display {
   color: #b91c1c;
@@ -196,6 +208,7 @@ html, body {
 .countdown-preset {
   font-family: inherit;
   font-size: clamp(calc(13px * var(--ui-scale, 1)), 1.3vw, calc(19px * var(--ui-scale, 1)));
+  font-size: min(clamp(calc(13px * var(--ui-scale, 1)), 1.3vw, calc(19px * var(--ui-scale, 1))), 14cqh, 3.8cqw);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   padding: 0.5em 0.9em;
@@ -212,6 +225,7 @@ button.countdown-preset:active { transform: scale(0.95); }
 .countdown-preset-static { opacity: 0.85; }
 .countdown-reset {
   font-size: clamp(calc(15px * var(--ui-scale, 1)), 1.5vw, calc(21px * var(--ui-scale, 1)));
+  font-size: min(clamp(calc(15px * var(--ui-scale, 1)), 1.5vw, calc(21px * var(--ui-scale, 1))), 15.5cqh, 4.2cqw);
   line-height: 1;
   padding: 0.45em 0.65em;
   border-radius: 10px;
