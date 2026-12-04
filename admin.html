@@ -102,7 +102,7 @@
 
   <div class="card">
     <h2>Live preview</h2>
-    <p class="hint">Approximate preview only &mdash; actual board sizing depends on the display. Pick a date and time to see what the board will show then: which day's Maths and words appear, the word of the week, and when any scheduled widget switches on or off.</p>
+    <p class="hint">This is the board exactly as a widescreen (16:9) display shows it, shrunk to fit here, including any changes you haven&rsquo;t published yet. The countdown buttons work, so you can try them. Pick a date and time to see what the board will show then: which day's Maths and words appear, the word of the week, and when any scheduled widget switches on or off.</p>
     <div class="preview-time">
       <label class="field">
         <span>Preview the board at</span>
@@ -116,14 +116,8 @@
       </div>
       <p class="preview-time-note" id="previewTimeNote"></p>
     </div>
-    <div class="preview-frame-wrap">
-      <div class="board" id="previewBoard" style="height:50vh;">
-        <header class="board-header">
-          <div class="class-name" id="previewClassName">Our Class</div>
-          <div class="clock" id="previewClock">--:--</div>
-        </header>
-        <main class="board-main" id="previewMain"></main>
-      </div>
+    <div class="preview-frame-wrap" id="previewWrap">
+      <iframe id="previewFrame" class="preview-frame" src="index.html?embed=1" title="Preview of the board"></iframe>
     </div>
   </div>
 </div>

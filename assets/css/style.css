@@ -615,11 +615,25 @@ button {
 
 .hint { color: var(--muted); font-size: 0.85rem; margin-top: 4px; }
 
+/* The preview is the real board page in a frame the size of a 1920x1080
+   screen, shrunk to the card's width (admin.js sets --preview-scale). */
 .preview-frame-wrap {
+  position: relative;
+  aspect-ratio: 16 / 9;
   border: 1px solid var(--card-border);
   border-radius: 10px;
   overflow: hidden;
   background: var(--bg);
+}
+.preview-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1920px;
+  height: 1080px;
+  border: 0;
+  transform-origin: 0 0;
+  transform: scale(var(--preview-scale, 0.4));
 }
 
 /* ---------- Preview at a chosen time ---------- */
@@ -641,9 +655,6 @@ button {
   font-size: 0.95rem;
 }
 .preview-time-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-/* The board is normally sized to the browser window; inside the admin
-   preview it must fit its frame, or its right-hand side gets clipped. */
-.preview-frame-wrap .board { width: 100%; }
 .preview-open { font-size: 0.85rem; font-weight: 600; color: var(--header-bg); }
 .preview-time-note { margin: 10px 0 0; font-size: 0.82rem; color: #b45309; }
 .preview-time-note:empty { display: none; }

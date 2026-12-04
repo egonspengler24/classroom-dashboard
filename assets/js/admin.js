@@ -11,6 +11,7 @@
   // back to the real time rather than throwing.
   const previewNow_ = () => (typeof dashboardNow === "function" ? dashboardNow() : new Date());
   const setPreview_ = (d) => { if (typeof setPreviewTime === "function") setPreviewTime(d); };
+  const isPreviewingTime_ = () => (typeof isPreviewingTime === "function" ? isPreviewingTime() : false);
   const formatPreview_ = (d) => (typeof formatPreviewTime === "function" ? formatPreviewTime(d) : d.toLocaleString());
 
   // SHA-256 of the admin password. This is a *soft* deterrent, not real
@@ -26,7 +27,9 @@
   // Shown at the top of the page and in save errors, so it's easy to tell
   // which copy of the page someone is actually running (an already-open tab
   // keeps running old code until it's reloaded). Bump when fixing something.
-  const ADMIN_VERSION = "2026-12-03.2";
+  const ADMIN_VERSION = "2026-12-04.1";
+  // The preview frame is drawn at this screen size, then shrunk to fit.
+  const PREVIEW_SCREEN = { width: 1920, height: 1080 };
 
   // ---------- Login ----------
   const loginWrap = byId("loginWrap");
@@ -75,7 +78,7 @@
   // browsers may also hold older copies for several minutes after a change.
   // So compare the scripts this page loaded (the cached copies) with the
   // current ones on the server, and offer a one-click refresh if they differ.
-  const WATCHED_FILES = ["assets/js/admin.js", "assets/js/widgets.js", "assets/css/style.css", "admin.html"];
+  const WATCHED_FILES = ["assets/js/admin.js", "assets/js/widgets.js", "assets/js/display.js", "assets/css/style.css", "admin.html", "index.html"];
   let watchingForNewVersion = false;
 
   async function newerVersionAvailable() {
@@ -121,7 +124,8 @@
   const gridColumnsInput = byId("gridColumnsInput");
   const pollIntervalInput = byId("pollIntervalInput");
   const textScaleInput = byId("textScaleInput");
-  const previewBoard = byId("previewBoard");
+  const previewWrap = byId("previewWrap");
+  const previewFrame = byId("previewFrame");
   const widgetListEl = byId("widgetList");
   const addWidgetType = byId("addWidgetType");
   const addWidgetBtn = byId("addWidgetBtn");
@@ -133,9 +137,6 @@
   const saveTokenBtn = byId("saveTokenBtn");
   const forgetTokenBtn = byId("forgetTokenBtn");
   const tokenStatus = byId("tokenStatus");
-  const previewClassName = byId("previewClassName");
-  const previewMain = byId("previewMain");
-  const previewClock = byId("previewClock");
   const previewAt = byId("previewAt");
   const previewPrev = byId("previewPrev");
   const previewNext = byId("previewNext");
@@ -181,11 +182,20 @@
       });
     });
 
-    let previewDataTimer = null;
-    window.addEventListener("dashboard:data", () => {
-      clearTimeout(previewDataTimer);
-      previewDataTimer = setTimeout(updatePreview, 200);
+    // The preview frame says when it's ready for the settings; also resend on
+    // load in case that message was missed. The frame is drawn at the size of
+    // a 1920x1080 screen and shrunk to the width of the card.
+    window.addEventListener("message", (e) => {
+      if (e.origin === location.origin && e.source === previewFrame.contentWindow && e.data?.type === "dashboard-preview-ready") updatePreview();
     });
+    previewFrame.addEventListener("load", updatePreview);
+    const fitPreviewFrame = () => {
+      const scale = (previewWrap.clientWidth || 0) / PREVIEW_SCREEN.width;
+      if (scale > 0) previewWrap.style.setProperty("--preview-scale", String(scale));
+    };
+    if (typeof ResizeObserver === "function") new ResizeObserver(fitPreviewFrame).observe(previewWrap);
+    window.addEventListener("resize", fitPreviewFrame);
+    fitPreviewFrame();
 
     widgetListEl.addEventListener("input", handleWidgetListChange);
     widgetListEl.addEventListener("change", handleWidgetListChange);
@@ -245,12 +255,6 @@
     previewNow.disabled = true;
 
     loadConfig();
-
-    // Widgets like weather fetch data asynchronously and don't trigger a
-    // re-render themselves, so poll the preview to pick up such updates.
-    setInterval(() => {
-      if (configState) updatePreview();
-    }, 5000);
   }
 
   function updateTokenStatus() {
@@ -375,36 +379,18 @@
     if (typeDef) widget.settings = typeDef.readAdminForm(container);
   }
 
+  // Sends the current (possibly unsaved) settings, and the preview time if
+  // one is chosen, to the board shown in the preview frame (index.html?embed=1),
+  // which draws them exactly as the real board would.
   function updatePreview() {
     if (!configState) return;
-    previewClassName.textContent = configState.className || "Our Class";
-    previewMain.style.setProperty("--grid-columns", configState.gridColumns || 3);
-    previewMain.style.gridTemplateColumns = `repeat(${configState.gridColumns || 3}, 1fr)`;
-    // Same text scaling as the real board (screen width x "Text size").
-    previewBoard.style.setProperty("--ui-scale", String(+(Math.max(1, window.innerWidth / 1920) * (Number(configState.textScale) > 0 ? Number(configState.textScale) : 1)).toFixed(3)));
-
-    const now = previewNow_();
-    previewClock.textContent = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-    const widgets = (configState.widgets || [])
-      .filter((w) => w.enabled !== false)
-      .filter((w) => widgetIsVisibleNow(w, now))
-      .sort((a, b) => (a.order || 0) - (b.order || 0));
-
-    if (!widgets.length) {
-      previewMain.innerHTML = `<div class="board-empty">No widgets to show right now.</div>`;
-      return;
-    }
-
-    previewMain.innerHTML = widgets.map((w) => {
-      const type = WidgetTypes[w.type];
-      const body = type ? type.renderDisplay(w.settings || {}) : `<div class="widget-body">Unknown widget type: ${escapeHtml(w.type)}</div>`;
-      const icon = type?.icon ? `<span class="widget-icon">${type.icon}</span>` : "";
-      return `<section class="widget-card" style="grid-column: span ${Math.max(1, w.colSpan || 1)}; grid-row: span ${Math.max(1, w.rowSpan || 1)};">
-        <h2 class="widget-title">${icon}<span>${escapeHtml(w.title || "")}</span></h2>
-        ${body}
-      </section>`;
-    }).join("");
-    if (typeof fitSotdText === "function") fitSotdText(previewMain);
+    const win = previewFrame.contentWindow;
+    if (!win) return;
+    win.postMessage({
+      type: "dashboard-preview-config",
+      config: JSON.parse(JSON.stringify(configState)),
+      previewAt: isPreviewingTime_() ? previewNow_().getTime() : null,
+    }, location.origin);
   }
 
   function utf8ToBase64(str) {

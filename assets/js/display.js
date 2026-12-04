@@ -160,6 +160,31 @@
     document.body.appendChild(banner);
   }
 
+  // The admin page shows the board inside a frame (index.html?embed=1), shrunk
+  // to fit. In that mode the board doesn't read config.json itself: it shows
+  // whatever (unsaved) settings the admin page sends it, at the admin page's
+  // chosen preview time, so the preview is exactly what the real board draws.
+  const embedded = new URLSearchParams(location.search).has("embed");
+
+  function startEmbedded() {
+    document.documentElement.classList.add("embedded");
+    window.addEventListener("message", (e) => {
+      if (e.origin !== location.origin || e.source !== window.parent) return;
+      const msg = e.data || {};
+      if (msg.type !== "dashboard-preview-config" || !msg.config) return;
+      if (typeof setPreviewTime === "function") {
+        setPreviewTime(typeof msg.previewAt === "number" ? new Date(msg.previewAt) : null);
+      }
+      updateClock();
+      currentConfig = msg.config;
+      lastConfigJson = JSON.stringify(msg.config);
+      renderBoard(msg.config);
+    });
+    if (window.parent !== window) {
+      window.parent.postMessage({ type: "dashboard-preview-ready" }, location.origin);
+    }
+  }
+
   function start() {
     // Redraw as soon as a widget's data arrives (see notifyDashboardData in
     // widgets.js), instead of showing "Loading..." until the next 15s refresh.
@@ -177,10 +202,15 @@
         fitText();
       }, 150);
     });
-    applyPreviewFromUrl();
     updateClock();
     setInterval(updateClock, 1000);
     setInterval(reRenderIfVisibilityChanged, 15000);
+    if (embedded) {
+      startEmbedded();
+      return;
+    }
+    applyPreviewFromUrl();
+    updateClock();
 
     fetchConfig();
     const pollMs = 45000; // refreshed below once config loads with its own preferred interval
